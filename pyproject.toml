@@ -1,0 +1,67 @@
+[project]
+name = "centaur-factory"
+version = "0.3.4"
+description = "A local software factory CLI that serves its tools over MCP."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE.txt"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # agents/model.py imports it directly. Capped below 2: the code targets the 1.x SDK.
+    "anthropic>=1.17,<2",
+    "fastmcp==4.2.0",
+    "fastmcp-tasks==4.2.0",
+    # Already present transitively via pydantic-ai; pinned explicitly because < 0.3.0 resolves no
+    # context window for openai:gpt-6.2-sol (compaction would assume the 200K fallback, not 1.05M).
+    "genai-prices>=0.3.0",
+    "httpx2>=2.12",
+    "nono-py==0.16.0",
+    # Child-side span export (agents/tracing.py) to a Phoenix the operator runs. Already present
+    # transitively via logfire; declared explicitly because first-party code imports them directly.
+    "opentelemetry-exporter-otlp-proto-http>=1.45",
+    "opentelemetry-sdk>=1.45",
+    "pydantic-ai==2.68.0",
+    "pydantic-ai-harness[coder]>=0.68.0",
+    # state.db and toollog persistence (centaur/state.py, centaur/toollog.py).
+    "sqlalchemy>=2.0",
+]
+
+[project.scripts]
+centaur = "centaur.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.17,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+package = true
+
+[tool.uv.build-backend]
+module-name = "centaur"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.3.1",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.16.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["--strict-markers"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]

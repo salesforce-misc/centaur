@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "centaur": {
+      "command": "uv",
+      "args": ["run", "--project", ".", "python", "-m", "centaur.server"],
+      "protocolVersion": "auto"
+    }
+  }
+}

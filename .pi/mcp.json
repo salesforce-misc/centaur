@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "centaur": {
+      "command": "uv",
+      "args": ["run", "--project", ".", "python", "-m", "centaur.server"],
+      "description": "Local software factory: plan and build changes against a target repo and open the PR.",
+      "env": {
+        "XDG_CONFIG_HOME": "${HOME}/.centaur-dev/config",
+        "XDG_STATE_HOME": "${HOME}/.centaur-dev/state"
+      },
+      "exposure": "direct"
+    }
+  }
+}

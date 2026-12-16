@@ -1,0 +1,1158 @@
+"""Git mirror and checkout management under the centaur state directory.
+
+Each repository is cloned once into ``<state>/repos/<name>`` (the **mirror**) and kept current. The
+mirror is the fetch-once cache and the land handoff point; only the unsandboxed parent ever touches
+it. A per-repo file lock (``flock``) serialises the clone/update so concurrent tasks never race on
+the same mirror.
+
+Every checkout is a **local clone of the mirror with its own copied object store**
+(``git clone --no-hardlinks``; never ``--shared``, alternates, or a linked worktree), so it is
+self-contained inside its sandbox mount: a sandboxed child can run ordinary git there, and nothing
+it does (``gc --prune``, ``branch -D``, ``reset --hard``) can reach another checkout or the mirror.
+The clone's ``origin`` is the mirror path (unreadable inside the sandbox) with a push URL that
+cannot work (:data:`PUSH_URL_SENTINEL`). Two kinds of checkout live here:
+
+* **Ephemeral clones** at ``<state>/worktrees/<name>/<uuid>`` (:func:`create_worktree`): created
+  fresh off the current base and removed when a run ends. Used for read-only grounding (detached,
+  holding no branch), so every path is unique and concurrent runs never collide.
+* **Work sessions** at ``<state>/worktrees/<repo>/<task_id>`` (:func:`open_work_session`): the
+  persistent, reusable clone ``centaur_implement`` / ``centaur_verify`` / ``centaur_land`` share for
+  one task (one task targets exactly one repo — see AGENTS.md). Reused across tool calls
+  (committed + dirty state carried locally), reconstructed from the remote on a different machine,
+  and removed only by ``land``. Its canonical identity + the fixed ``base_sha`` live in the durable
+  ``state.db`` manifest (:mod:`centaur.state`); the local checkout is the dirty-state carrier. A
+  non-blocking **session lock** (``flock``, ``LOCK_NB``, keyed ``<task_id>``) serialises the tools
+  that share one session without touching cross-session parallelism. See the work-session guardrails
+  in AGENTS.md.
+
+**A session ``.git`` is untrusted input to the parent.** A child turn can write it (config, hooks,
+alternates, reflogs), and anything planted there would otherwise run unsandboxed with the operator's
+credentials the next time the parent runs git. So before every parent-side git call on a session,
+:func:`scrub_session_git` rewrites ``.git/config`` from a fixed template, empties the hooks, and
+neutralizes symlinked reflog (``.git/logs``) and disposable top-level metadata so a parent commit
+cannot be made to append through a planted symlink to a host file; every such call goes through
+:func:`_session_git` (hooks + fsmonitor off, config-injecting env vars removed). A reused session
+must also be on its deterministic task branch: a child-switched branch is rejected, never
+adopted, so land cannot be steered to push to another branch. Host global/system config is left
+intact, so commits stay authored and signed as the host.
+
+**The land handoff** (:func:`push_session_branch`) goes session → mirror → origin: the session
+branch is fetched into a private ``refs/centaur/sessions/<branch>`` ref of the mirror, pushed from
+the parent-owned mirror to ``origin/<branch>``, and the private ref is deleted. PRs are opened from
+the mirror with an explicit ``--head`` (:func:`open_pull_request`) — against a fork's parent with a
+cross-fork ``<owner>:<branch>`` head when :func:`resolve_pr_target` infers (or the manifest's
+``pr_base_repo`` override names) one, else within ``origin``.
+Every ``gh`` call goes through :func:`_gh` with :func:`_gh_env` (``GH_CONFIG_DIR`` pinned).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from centaur import state
+from centaur.plans import branch_name
+from centaur.state import Manifest
+
+_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_log = logging.getLogger(__name__)
+
+
+class GitError(RuntimeError):
+    """A git command failed."""
+
+
+class SessionBusyError(RuntimeError):
+    """Another run already holds this work session's lock (fail-fast, non-blocking)."""
+
+
+@dataclass(frozen=True)
+class Worktree:
+    """A checkout (an isolated clone) plus the mirror it was cloned from.
+
+    ``mirror`` is the clone source and the land handoff target; the checkout at ``path`` has its own
+    object store and never shares one with it. ``branch`` is the checked-out branch, or ``""`` for
+    a detached grounding checkout. ``head_sha`` is the commit the checkout was created at — recorded
+    in the plan so an implementation agent can reason over drift between it and a later HEAD.
+    """
+
+    repo: str
+    mirror: Path
+    path: Path
+    branch: str
+    head_sha: str = ""
+
+
+def repo_name(remote: str) -> str:
+    """Stable directory name for a remote (``github.com/acme/foo`` -> ``acme__foo``).
+
+    Handles ``scheme://host/org/repo``, ``host/org/repo``, and scp-style ``git@host:org/repo``.
+    Uses the last two path segments (org and repo) joined by ``__``, or the single segment.
+    """
+    trimmed = remote.strip().removesuffix(".git").rstrip("/")
+    without_scheme = re.sub(r"^[a-z]+://", "", trimmed).replace(":", "/")
+    parts = [segment for segment in without_scheme.split("/") if segment]
+    tail = parts[-2:] if len(parts) >= 2 else parts
+    safe = "__".join(_NAME.sub("_", segment).strip("_") for segment in tail).strip("_")
+    return safe or "repo"
+
+
+def _canonical_remote(remote: str) -> str:
+    """A normalized identity for a git remote, so equivalent forms compare equal.
+
+    Strips a trailing ``.git`` and ``/``, drops the ``scheme://``, and maps the scp-style
+    ``git@host:org/repo`` to ``host/org/repo``, so ``https://github.com/acme/brain``,
+    ``git@github.com:acme/brain.git`` and ``github.com/acme/brain`` all collapse to the same value
+    while ``github.com/acme/brain`` and ``gitlab.com/acme/brain`` stay distinct. Used only to detect
+    a mirror-directory collision between genuinely different remotes (see :func:`sync_mirror`).
+    """
+    trimmed = remote.strip().removesuffix(".git").rstrip("/")
+    without_scheme = re.sub(r"^[a-z]+://", "", trimmed)
+    without_user = re.sub(r"^[^@/]+@", "", without_scheme)
+    return without_user.replace(":", "/")
+
+
+def remote_from_pr_url(pr_url: str) -> str:
+    """Derive the git+ssh clone URL from a GitHub PR URL (``.../owner/repo/pull/N`` -> scp form).
+
+    Used by verify-by-PR when the task has no manifest yet: the PR URL is the only repo signal.
+    Raises :class:`GitError` on a URL that is not a recognisable ``.../owner/repo/pull/N``.
+    """
+    without_scheme = re.sub(r"^[a-z]+://", "", pr_url.strip()).rstrip("/")
+    parts = [segment for segment in without_scheme.split("/") if segment]
+    # host, owner, repo, "pull", N
+    if len(parts) < 5 or "pull" not in parts:
+        raise GitError(f"not a recognisable PR url (expected .../owner/repo/pull/N): {pr_url!r}")
+    pull = parts.index("pull")
+    if pull < 3:
+        raise GitError(f"not a recognisable PR url (expected .../owner/repo/pull/N): {pr_url!r}")
+    host, owner, repo = parts[0], parts[pull - 2], parts[pull - 1]
+    return f"git@{host}:{owner}/{repo}.git"
+
+
+def _git(
+    *args: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", *args],
+            cwd=None if cwd is None else str(cwd),
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:  # pragma: no cover - git is a hard prerequisite
+        raise GitError("git executable not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run kills the git child on timeout; a stalled transport (a remote that accepts
+        # the connection then stops responding) surfaces as a GitError, never an unbounded hang.
+        raise GitError(f"git {' '.join(args)} timed out after {exc.timeout:g}s") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise GitError(f"git {' '.join(args)} failed ({exc.returncode}): {detail}") from exc
+    return completed.stdout.strip()
+
+
+# A push URL that cannot work: set on every checkout's ``origin`` (re-asserted by the scrub) so a
+# stray ``git push`` inside a checkout fails loudly. A guard against mistakes, not the security
+# boundary — the child has no mirror access, credentials, or GitHub egress anyway.
+PUSH_URL_SENTINEL = "no-push://centaur-land-is-the-sole-pusher"
+
+# Hardening prepended to every parent-side git call on a (child-writable) session repo: no hooks,
+# no fsmonitor, no untracked cache; ``protocol.file.allow`` lets the mirror fetch from the session.
+_SESSION_GIT_FLAGS = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "protocol.file.allow=always",
+)
+
+# Env vars that redirect git to another repository or inject config/executables. Removed for every
+# session git call; ``GIT_CONFIG_GLOBAL``/``GIT_CONFIG_SYSTEM`` (the host's own layers) are kept.
+_UNSAFE_GIT_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_EXEC_PATH",
+    }
+)
+
+
+def _scrubbed_git_env() -> dict[str, str]:
+    """The inherited environment minus every var that could redirect git or inject config."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _UNSAFE_GIT_ENV
+        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+
+
+def _session_git(*args: str, cwd: Path | None = None) -> str:
+    """Run git against a session repo (or with one as a fetch source), hardened.
+
+    Hooks and fsmonitor are forced off and config-injecting env vars are removed, so nothing a child
+    planted in a session ``.git`` executes in the unsandboxed parent. Host global/system config is
+    untouched (author, ``commit.gpgsign``, ``user.signingkey`` stay the operator's).
+    """
+    return _git(*_SESSION_GIT_FLAGS, *args, cwd=cwd, env=_scrubbed_git_env())
+
+
+def _config_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _write_session_config(path: Path, *, mirror: Path, branch: str) -> None:
+    """Replace ``<path>/.git/config`` with the fixed template (unlinking any file or symlink first).
+
+    The template carries only what a checkout needs: core format settings, ``origin`` = the mirror
+    with the push-URL sentinel, and (for a branch checkout) its upstream. Anything a child added —
+    ``core.fsmonitor``, ``core.hooksPath``, ``include.path``, filters, ``gpg.program`` — is dropped.
+    """
+    config = path / ".git" / "config"
+    lines = [
+        "[core]",
+        "\trepositoryformatversion = 0",
+        "\tfilemode = true",
+        "\tbare = false",
+        "\tlogallrefupdates = true",
+        '[remote "origin"]',
+        f"\turl = {_config_quote(str(mirror))}",
+        "\tfetch = +refs/heads/*:refs/remotes/origin/*",
+        f"\tpushurl = {PUSH_URL_SENTINEL}",
+    ]
+    if branch:
+        lines += [
+            f"[branch {_config_quote(branch)}]",
+            "\tremote = origin",
+            f"\tmerge = refs/heads/{branch}",
+        ]
+    if os.path.lexists(config):
+        config.unlink()
+    config.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _contains_symlink(root: Path) -> bool:
+    """True if ``root`` is a symlink or contains one at any depth (descending only real dirs)."""
+    if root.is_symlink():
+        return True
+    if root.is_dir():
+        return any(_contains_symlink(child) for child in root.iterdir())
+    return False
+
+
+def scrub_session_git(worktree: Worktree) -> None:
+    """Make a (child-writable) checkout's ``.git`` safe for the parent to run git in.
+
+    Refuses (:class:`GitError`) unless ``.git`` is a real directory (not a symlink or a gitfile)
+    with no ``commondir``. Then drops ``objects/info/alternates``, replaces ``.git/hooks`` with an
+    empty directory, neutralizes symlinked reflog (``.git/logs``) metadata and disposable top-level
+    metadata files (``COMMIT_EDITMSG``, ``MERGE_MSG``, ``ORIG_HEAD``), and rewrites ``.git/config``
+    from the fixed template (including the push-URL sentinel). The reflog and those metadata files
+    carry no committed state (git recreates them), so a child cannot plant a symlink there to make a
+    parent commit/land append through it to a host file. Symlinks are unlinked, never written
+    through. Child edits to repo-local config are discarded by design. Called before every
+    parent-side git helper on a session.
+    """
+    git_dir = worktree.path / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        raise GitError(f"{worktree.path} is not an isolated centaur checkout (.git is not a dir)")
+    if os.path.lexists(git_dir / "commondir"):
+        raise GitError(f"{worktree.path} is not an isolated centaur checkout (.git/commondir)")
+    objects = git_dir / "objects"
+    if objects.is_symlink() or not objects.is_dir():
+        raise GitError(f"{worktree.path} has no object store of its own (.git/objects)")
+    info = objects / "info"
+    if info.is_symlink():
+        info.unlink()
+    alternates = info / "alternates"
+    if os.path.lexists(alternates):
+        alternates.unlink()
+    hooks = git_dir / "hooks"
+    if hooks.is_symlink() or hooks.is_file():
+        hooks.unlink()
+    elif hooks.is_dir():
+        shutil.rmtree(hooks)
+    hooks.mkdir()
+    # The config template sets ``logallrefupdates = true``, so a parent commit writes reflogs. A
+    # child could replace ``.git/logs/HEAD`` (or ``.git/logs``, or an ancestor dir within it) with a
+    # symlink; git's append-mode reflog write follows it, writing outside the sandbox with the
+    # operator's credentials. Reflogs are disposable (never pushed, no committed state), so if any
+    # symlink exists anywhere in the tree, drop the whole thing; git recreates it on the next ref
+    # update. An untampered reflog is left intact.
+    logs = git_dir / "logs"
+    if os.path.lexists(logs) and _contains_symlink(logs):
+        if logs.is_symlink() or logs.is_file():
+            logs.unlink()
+        else:
+            shutil.rmtree(logs)
+    # Defense-in-depth against the same "git writes a file that follows a symlink" class: unlink a
+    # disposable top-level metadata file if it is a symlink (git recreates it, no committed state).
+    for name in ("COMMIT_EDITMSG", "MERGE_MSG", "ORIG_HEAD"):
+        path = git_dir / name
+        if path.is_symlink():
+            path.unlink()
+    _write_session_config(worktree.path, mirror=worktree.mirror, branch=worktree.branch)
+
+
+def _clone_from_mirror(
+    mirror: Path, path: Path, *, source_ref: str, branch: str, shallow: bool = False
+) -> str:
+    """Clone ``mirror`` into ``path`` with its own object store; check out ``origin/<source_ref>``.
+
+    ``--no-hardlinks`` copies every object (a hardlinked object shares its inode with the mirror, so
+    a child ``chmod`` + write in the read-write mount would corrupt it); never ``--shared``. A plain
+    clone maps the mirror's *local* heads, so the mirror's freshly fetched remote-tracking ref is
+    fetched over explicitly. ``branch`` names the branch to create, or ``""`` for a detached
+    checkout. ``shallow`` makes a depth-1 clone (over ``file://``, since git ignores ``--depth`` on
+    a plain local path) — for read-only reference checkouts. Returns the checked-out HEAD sha.
+    """
+    depth = ["--depth", "1"] if shallow else []
+    source = mirror.resolve().as_uri() if shallow else str(mirror)
+    _session_git("clone", "--no-hardlinks", "--no-checkout", *depth, source, str(path))
+    tracking = f"refs/remotes/origin/{source_ref}"
+    _session_git("fetch", "--no-tags", *depth, "origin", f"+{tracking}:{tracking}", cwd=path)
+    if branch:
+        _session_git("checkout", "-q", "-B", branch, f"origin/{source_ref}", cwd=path)
+    else:
+        _session_git("checkout", "-q", "--detach", f"origin/{source_ref}", cwd=path)
+    _write_session_config(path, mirror=mirror, branch=branch)
+    return _session_git("rev-parse", "HEAD", cwd=path).strip()
+
+
+class _GhFailed(GitError):
+    """A ``gh`` command exited non-zero; carries the exit code and stderr for callers to branch."""
+
+    def __init__(self, message: str, *, returncode: int, detail: str) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.detail = detail
+
+
+def _gh_env() -> dict[str, str]:
+    """The process environment with ``GH_CONFIG_DIR`` always pinned, for every ``gh`` call.
+
+    ``gh`` reads its hosts/auth config from ``$GH_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/gh``, else
+    ``~/.config/gh``. Under a service manager or a dev tree that redirects
+    ``XDG_CONFIG_HOME``, the middle rule points ``gh`` at an empty dir and it fails with "not a
+    known GitHub host" / "run gh auth login". So: a pre-set ``GH_CONFIG_DIR`` is honoured as-is;
+    otherwise it is pinned to ``$XDG_CONFIG_HOME/gh`` when that dir already holds a ``hosts.yml``
+    (an operator who deliberately keeps gh there), else to the operator's ``~/.config/gh``.
+    """
+    env = dict(os.environ)
+    if env.get("GH_CONFIG_DIR"):
+        return env
+    xdg = env.get("XDG_CONFIG_HOME")
+    if xdg and (Path(xdg) / "gh" / "hosts.yml").is_file():
+        env["GH_CONFIG_DIR"] = str(Path(xdg) / "gh")
+    else:
+        env["GH_CONFIG_DIR"] = str(Path.home() / ".config" / "gh")
+    return env
+
+
+def _gh(*args: str, cwd: Path | None = None) -> str:
+    """Run a ``gh`` command with :func:`_gh_env`, reusing the host's GitHub auth.
+
+    The single ``gh`` subprocess sink in this module. Raises :class:`GitError` on failure.
+    """
+    try:
+        completed = subprocess.run(
+            ["gh", *args],
+            cwd=None if cwd is None else str(cwd),
+            capture_output=True,
+            text=True,
+            check=True,
+            env=_gh_env(),
+        )
+    except FileNotFoundError as exc:
+        raise GitError("gh executable not found on PATH") from exc
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "").strip()
+        raise _GhFailed(
+            f"gh {' '.join(args)} failed ({exc.returncode}): {detail}",
+            returncode=exc.returncode,
+            detail=detail,
+        ) from exc
+    return completed.stdout.strip()
+
+
+def _repo_parts(remote: str) -> tuple[str, str, str]:
+    """``(host, owner, repo)`` of a clone URL: scp ``git@host:o/r.git``, ``scheme://[u@]host[:port]/o/r``
+    or bare ``host/o/r``. Raises :class:`GitError` on anything else.
+
+    A ``scheme://`` URL is parsed separately from scp syntax so an explicit SSH port is dropped: in
+    ``ssh://git@host:2222/o/r`` the ``:port`` is an authority separator, not the scp ``host:path``
+    colon, so splitting on both ``:`` and ``/`` (as scp needs) would otherwise yield four parts and
+    reject a valid URL. scp syntax cannot carry a port, so a ported remote arrives in this
+    ``ssh://`` form.
+    """
+    trimmed = remote.strip().removesuffix("/").removesuffix(".git")
+    scheme = re.match(r"^[a-z+]+://", trimmed)
+    if scheme:
+        # scheme://[user@]host[:port]/owner/repo -> drop the authority's user@ and :port, then the
+        # remainder is a plain slash path.
+        authority, _, path = trimmed[scheme.end() :].partition("/")
+        host = authority.split("@", 1)[-1].split(":", 1)[0]
+        parts = [host, *(segment for segment in path.split("/") if segment)]
+    else:
+        without_user = trimmed.split("@", 1)[-1]
+        parts = [segment for segment in re.split(r"[:/]", without_user) if segment]
+    if len(parts) != 3:
+        raise GitError(f"not a recognisable host/owner/repo clone url: {remote!r}")
+    host, owner, repo = parts
+    return host, owner, repo
+
+
+def gh_repo_slug(remote: str) -> str:
+    """The ``HOST/OWNER/REPO`` form ``gh --repo`` takes, from a clone URL (not ``repo_name``'s
+    sanitized ``owner__repo`` directory key)."""
+    return "/".join(_repo_parts(remote))
+
+
+PR_BASE_ORIGIN = "origin"
+"""The ``pr_base_repo`` override value that keeps the PR on the fork ``origin`` (no inference)."""
+
+
+@dataclass(frozen=True)
+class PrTarget:
+    """Where a PR is opened: within ``origin`` (the default, ``repo == ""``) or a fork's parent.
+
+    ``repo`` is the parent's ``HOST/OWNER/REPO`` (``gh --repo``), ``owner`` the fork owner for the
+    cross-fork ``<owner>:<branch>`` head, and ``parent_remote`` the parent's clone URL (used only to
+    resolve its default branch when no ``target_branch`` is pinned). ``owner_is_org`` is True when
+    the fork owner is a GitHub organization: ``gh pr create --head <org>:<branch>`` is rejected by
+    gh (cli/cli#10093), so :func:`open_pull_request` creates such a PR via the REST API instead,
+    which accepts an org-qualified head.
+    """
+
+    repo: str = ""
+    owner: str = ""
+    parent_remote: str = ""
+    owner_is_org: bool = False
+
+    def head(self, branch: str) -> str:
+        """``<owner>:<branch>`` against a parent, else the bare ``<branch>``."""
+        return f"{self.owner}:{branch}" if self.repo else branch
+
+    def repo_args(self) -> tuple[str, ...]:
+        """``("--repo", <parent slug>)`` against a parent, else nothing (gh uses the mirror)."""
+        return ("--repo", self.repo) if self.repo else ()
+
+
+def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
+    """Resolve where land opens the PR for a branch pushed to ``target_repo``. Never raises.
+
+    * ``override == PR_BASE_ORIGIN`` (``"origin"``): stay within origin; no ``gh`` call.
+    * ``override`` is a clone URL: that repo is the base (``--repo`` its slug, head
+      ``<target-owner>:<branch>``); no ``gh`` call. An override naming ``target_repo`` itself is
+      within origin. The fork owner's organization-ness is still probed (one ``gh repo view``) so
+      :func:`open_pull_request` picks the right create path for an org-owned fork; a probe failure
+      leaves ``owner_is_org`` False (the common user-fork case).
+    * Otherwise ``gh`` infers it: ``gh repo view <target> --json isFork,parent,isInOrganization``;
+      a fork targets its immediate parent (same host as ``target_repo``), and ``isInOrganization``
+      marks an org-owned fork.
+
+    A non-fork, an unparseable URL, or any ``gh`` failure / unexpected output falls back to the
+    within-origin :class:`PrTarget`, so fork detection can never fail land.
+    """
+    override = override.strip()
+    if override == PR_BASE_ORIGIN:
+        return PrTarget()
+    try:
+        host, owner, _ = _repo_parts(target_repo)
+        if override:
+            if repo_name(override) == repo_name(target_repo):
+                return PrTarget()
+            return PrTarget(
+                repo=gh_repo_slug(override),
+                owner=owner,
+                parent_remote=override,
+                owner_is_org=_owner_is_org(target_repo),
+            )
+        fields = "isFork,parent,isInOrganization"
+        view = json.loads(_gh("repo", "view", gh_repo_slug(target_repo), "--json", fields))
+        parent = view.get("parent") if view.get("isFork") is True else None
+        if not parent:
+            _log.info("%s is not a fork; the PR is opened within origin", target_repo)
+            return PrTarget()
+        login, name = parent["owner"]["login"], parent["name"]
+        if not (isinstance(login, str) and isinstance(name, str) and login and name):
+            raise ValueError(f"unexpected gh repo view parent: {parent!r}")
+        owner_is_org = view.get("isInOrganization") is True
+    except (GitError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        _log.info(
+            "fork detection for %s failed (%s); the PR is opened within origin", target_repo, exc
+        )
+        return PrTarget()
+    return PrTarget(
+        repo=f"{host}/{login}/{name}",
+        owner=owner,
+        parent_remote=f"git@{host}:{login}/{name}.git",
+        owner_is_org=owner_is_org,
+    )
+
+
+def _owner_is_org(remote: str) -> bool:
+    """Whether ``remote``'s owner is a GitHub organization (one ``gh repo view``; False on error).
+
+    Used only to choose :func:`open_pull_request`'s create path for an override-set fork target: an
+    org-owned fork needs the REST create path (``gh pr create --head <org>:<branch>`` is rejected).
+    Best-effort — any failure degrades to the user-fork ``gh pr create`` path.
+    """
+    try:
+        view = json.loads(_gh("repo", "view", gh_repo_slug(remote), "--json", "isInOrganization"))
+        return bool(view.get("isInOrganization") is True)
+    except (GitError, ValueError, KeyError, TypeError) as exc:
+        _log.info("org-owner probe for %s failed (%s); assuming a user fork", remote, exc)
+        return False
+
+
+@contextmanager
+def _repo_lock(locks_dir: Path, name: str) -> Iterator[None]:
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = locks_dir / f"{name}.lock"
+    with lock_path.open("w") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def session_lock(locks_dir: Path, task_id: str) -> Iterator[None]:
+    """Hold a work session's lock for the duration of a tool run; fail fast if already held.
+
+    Keyed ``<task_id>`` and acquired ``LOCK_EX | LOCK_NB`` (non-blocking): the tools that share a
+    session (implement, verify, land, and abandon) must serialise — they mutate one tree and one
+    branch — but a concurrent run on the SAME session is a user error, not something to queue on.
+    One task targets exactly one repo (see AGENTS.md), so the task id alone names the session. On
+    contention this raises :class:`SessionBusyError`
+    immediately rather than blocking, so the caller reports "a run is already active". This is
+    SEPARATE from :func:`_repo_lock`, which only guards the short git-mutation critical section;
+    different tasks never contend, so cross-session parallelism is untouched.
+    """
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = locks_dir / f"session-{task_id}.lock"
+    handle = lock_path.open("w")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        if exc.errno in (errno.EACCES, errno.EAGAIN):
+            raise SessionBusyError(
+                f"a run is already active on this work session ({task_id})"
+            ) from exc
+        raise
+    try:
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def default_branch(mirror: Path) -> str:
+    """Resolve the mirror's default branch from ``origin/HEAD``, falling back to ``main``."""
+    return _default_branch(mirror)
+
+
+def _default_branch(mirror: Path) -> str:
+    """:func:`default_branch`'s implementation; in-module callers use it directly."""
+    try:
+        ref = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=mirror)
+    except GitError:
+        return "main"
+    return ref.split("/", 1)[-1] if "/" in ref else ref
+
+
+def remote_branch_exists(mirror: Path, branch: str) -> bool:
+    """Whether ``branch`` exists on the mirror's ``origin`` remote (queried authoritatively)."""
+    return bool(_git("ls-remote", "--heads", "origin", branch, cwd=mirror).strip())
+
+
+def remote_default_branch(remote: str) -> str:
+    """Resolve a remote's default branch with ``git ls-remote --symref`` — no clone.
+
+    Reads the remote ``HEAD`` symref authoritatively in one network call
+    (``ref: refs/heads/<name>``), falling back to ``main`` if the remote reports no symref. Used
+    to resolve the target branch (plan identity + PR base) before any checkout exists.
+    """
+    try:
+        output = _git("ls-remote", "--symref", remote, "HEAD")
+    except GitError:
+        return "main"
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("ref:") and line.endswith("HEAD"):
+            # Format: ``ref: refs/heads/<name>\tHEAD``
+            ref = line[len("ref:") :].strip().split()[0]
+            return ref.split("/", 2)[-1] if ref.startswith("refs/heads/") else ref
+    return "main"
+
+
+def context_remote(ref: str) -> str:
+    """The git remote for a ``context_repos`` entry: a full clone URL, or a ``host/org/repo`` ref.
+
+    A clone URL (anything with ``://``, an scp-style ``user@host:path``, or an absolute local path)
+    passes through unchanged. A bare ``host/org/repo`` reference (optionally ending ``.git``) maps
+    to ``git@host:org/repo.git`` (SSH, as manifests store ``target_repo``). Anything else raises
+    :class:`ValueError`.
+    """
+    ref = ref.strip()
+    if "://" in ref or ref.startswith("/") or re.fullmatch(r"[^\s/@:]+@[^\s/:]+:\S+", ref):
+        return ref
+    parts = ref.removesuffix(".git").split("/")
+    if len(parts) < 3 or not all(parts) or "." not in parts[0] or any(" " in p for p in parts):
+        raise ValueError(
+            f"context repo {ref!r} is neither a clone URL nor a host/org/repo reference"
+        )
+    host, path = parts[0], "/".join(parts[1:])
+    return f"git@{host}:{path}.git"
+
+
+def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | None = None) -> Path:
+    """Clone ``remote`` under ``repos_dir`` if absent, otherwise fetch it. Returns the mirror path.
+
+    The default branch is always fetched. When ``base`` names a different branch it is verified to
+    exist on the remote (raising :class:`GitError` if not) and fetched too, so a worktree can be
+    branched off it.
+
+    The whole clone-or-update runs under a per-repo ``flock`` so parallel callers don't collide.
+    """
+    name = repo_name(remote)
+    mirror = repos_dir / name
+    with _repo_lock(locks_dir, name):
+        if (mirror / ".git").is_dir():
+            # repo_name() keys the mirror by the last two path segments (org/repo), so distinct
+            # remotes that share them (github.com/acme/brain vs gitlab.com/acme/brain, or a context
+            # repo colliding with the target) map to the same directory. Refuse to fetch — and so
+            # to serve — a mirror whose origin is a different remote, which would silently expose
+            # the wrong repository's contents.
+            existing = _git("remote", "get-url", "origin", cwd=mirror)
+            if _canonical_remote(existing) != _canonical_remote(remote):
+                raise GitError(
+                    f"mirror {name!r} already exists for a different remote ({existing!r}); "
+                    f"refusing to reuse it for {remote!r}"
+                )
+            _git("fetch", "--prune", "origin", cwd=mirror)
+        else:
+            repos_dir.mkdir(parents=True, exist_ok=True)
+            _git("clone", remote, str(mirror))
+        branch = _default_branch(mirror)
+        _git("fetch", "origin", branch, cwd=mirror)
+        if base and base != branch:
+            if not remote_branch_exists(mirror, base):
+                raise GitError(f"branch {base!r} does not exist on {remote}")
+            _git("fetch", "origin", base, cwd=mirror)
+    return mirror
+
+
+def create_worktree(
+    remote: str,
+    *,
+    repos_dir: Path,
+    worktrees_dir: Path,
+    locks_dir: Path,
+    base: str | None = None,
+    shallow: bool = False,
+) -> Worktree:
+    """Sync the mirror and create a fresh, ephemeral isolated clone off the current base.
+
+    The clone lives at ``<worktrees>/<name>/<uuid>`` — a unique path per call, so concurrent runs
+    never collide and the caller does not need to serialise. ``sync_mirror`` fetches first, so the
+    clone always reflects the latest ``base`` (no stale-grounding bug, no reuse/refresh logic).
+    The caller is responsible for :func:`remove_worktree` when the run ends.
+
+    The clone is a **detached** checkout at the base, holding no branch, which suits read-only
+    grounding: nothing to push, and no branch to collide with another checkout.
+
+    ``base`` (default: the repo's default branch) is verified to exist and fetched by
+    :func:`sync_mirror`. ``shallow=True`` makes a depth-1 clone (the read-only context-repo
+    checkouts). The returned :class:`Worktree` carries ``head_sha``, the commit it was created at.
+    """
+    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base)
+    name = repo_name(remote)
+    path = worktrees_dir / name / uuid.uuid4().hex
+    source_ref = base or _default_branch(mirror)
+    with _repo_lock(locks_dir, name):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        head_sha = _clone_from_mirror(
+            mirror, path, source_ref=source_ref, branch="", shallow=shallow
+        )
+    return Worktree(repo=name, mirror=mirror, path=path, branch="", head_sha=head_sha)
+
+
+def remove_worktree(worktree: Worktree) -> None:
+    """Remove a checkout's directory (best-effort), leaving the mirror intact.
+
+    Every run calls this when it ends to drop its unique clone. Errors are swallowed: a leftover
+    directory is harmless (the next run uses a fresh uuid path), so cleanup failure is non-fatal —
+    worst case a stale directory lingers until manually removed.
+    """
+    shutil.rmtree(worktree.path, ignore_errors=True)
+
+
+@dataclass
+class WorkSession:
+    """A persistent, reusable task checkout plus its durable manifest row.
+
+    ``worktree`` is the git checkout under ``worktrees/<repo>/<task_id>`` (reused across calls);
+    ``manifest`` is the parent-side :class:`~centaur.state.Manifest` (the ``state.db`` row). The
+    manifest carries only irreducible identity + the pins (``target_repo``/``target_branch``/
+    ``base_sha``); the repo guide, verify verdict, PR url and pushed sha are NOT on it (the guide is
+    its own ``repo_guide`` table; the rest are a projection over the toollog event log / git).
+
+    ``reused`` is True when the stable local checkout ALREADY existed and was attached as-is (the
+    end-to-end-local carrier), False when it was freshly created or reconstructed from the remote
+    branch. implement uses it to skip re-bootstrapping an environment a prior run already built in
+    place (the venv/deps are still on disk; the repo_guide cache already carries the commands).
+    """
+
+    worktree: Worktree
+    manifest: Manifest
+    reused: bool = False
+
+
+def session_worktree_path(worktrees_dir: Path, repo_key: str, task_id: str) -> Path:
+    """Stable per-``(repo, task_id)`` checkout path (no uuid): one session per pair."""
+    return worktrees_dir / repo_key / task_id
+
+
+def open_work_session(
+    remote: str,
+    task_id: str,
+    *,
+    repos_dir: Path,
+    worktrees_dir: Path,
+    locks_dir: Path,
+    state_db: Path,
+    base: str | None = None,
+) -> WorkSession:
+    """Attach to the work session for a task: reuse the checkout, or reconstruct it.
+
+    An abandoned task is refused with :class:`~centaur.state.TaskAbandonedError` (abandon is
+    terminal).
+
+    Resolution (see the work-session guardrails in AGENTS.md):
+
+    * **Reuse** — if the stable checkout already exists, use it AS-IS (committed + dirty state). Its
+      ``.git`` is scrubbed first (:func:`scrub_session_git`); a ``.git`` that is not a directory
+      is refused with :class:`GitError`. The reused checkout must be on its deterministic task
+      branch: a child-switched branch (or a detached HEAD) is rejected with :class:`GitError`,
+      never adopted (land pushes ``refs/heads/<branch>`` with the operator's credentials). This is
+      the end-to-end-local carrier.
+    * **Reconstruct** — if absent but ``origin/<branch>`` exists remotely, fetch it into the mirror
+      and clone that branch: a handoff/resume reaches the same COMMITTED tree ``land`` pushed.
+    * **Create** — otherwise clone a fresh branch named for the task off ``origin/<base>``.
+
+    Created and reconstructed checkouts are isolated clones (:func:`_clone_from_mirror`).
+
+    The ``state.db`` manifest row is the authoritative identity binding. It is upserted here: the
+    ``task_id -> repo`` binding plus ``target_branch`` (pinned at creation) and ``base_sha`` (the
+    FIXED pin, set once on the first creation that makes a worktree, NEVER advanced). An existing
+    row keeps its ``base_sha`` and ``target_branch``. The caller is expected to hold
+    :func:`session_lock` for the run.
+    """
+    name = repo_name(remote)
+    branch = branch_name(task_id)
+    path = session_worktree_path(worktrees_dir, name, task_id)
+    existing = state.get_manifest(state_db, task_id)
+    if existing is not None and existing.abandoned:
+        # Re-checked here, under the caller's session lock: a task abandoned between a tool's gate
+        # and its lock must not get a checkout recreated.
+        raise state.TaskAbandonedError(task_id)
+
+    if os.path.lexists(path):
+        # Reuse the existing local checkout as-is. Scrub its (child-writable) .git first, then
+        # recover its branch/head from git.
+        mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir)
+        probe = Worktree(repo=name, mirror=mirror, path=path, branch="")
+        scrub_session_git(probe)
+        current_branch = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=path).strip()
+        # Reject a child-switched branch rather than adopting it. A child can `git checkout -B main`
+        # inside the session; if we trusted HEAD, land would push refs/heads/main to origin/main
+        # with the operator's credentials, bypassing the task branch and its PR. The session
+        # must stay on its deterministic task branch.
+        if current_branch != branch:
+            on = "a detached HEAD" if current_branch == "HEAD" else f"{current_branch!r}"
+            raise GitError(
+                f"{path} is on {on}, not its task branch {branch!r}; a child must not switch "
+                f"the session branch (land pushes refs/heads/{branch} to origin/{branch} with the "
+                f"operator's credentials). Remove {path} to reset the session; committed work on "
+                f"origin/{branch} is unaffected."
+            )
+        # Re-template with the trusted task branch so the config carries its upstream.
+        _write_session_config(path, mirror=mirror, branch=branch)
+        head_sha = _session_git("rev-parse", "HEAD", cwd=path).strip()
+        worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, head_sha=head_sha)
+        # base_sha is the FIXED pin: keep an existing one, set it to this head only when the
+        # manifest row never had one (e.g. created by manifest_create, which does no git).
+        base_sha = existing.base_sha if existing is not None and existing.base_sha else head_sha
+        target_branch = existing.target_branch if existing is not None else (base or "")
+        manifest = _persist_manifest(
+            state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
+        )
+        return WorkSession(worktree=worktree, manifest=manifest, reused=True)
+
+    # No local checkout: reconstruct from the remote branch if it exists, else create fresh.
+    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base)
+    reconstruct = remote_branch_exists(mirror, branch)
+    target_branch = (
+        existing.target_branch
+        if existing is not None and existing.target_branch
+        else (base or _default_branch(mirror))
+    )
+    with _repo_lock(locks_dir, name):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if reconstruct:
+            _git("fetch", "origin", branch, cwd=mirror)
+            source_ref = branch
+        else:
+            source_ref = target_branch
+        head_sha = _clone_from_mirror(mirror, path, source_ref=source_ref, branch=branch)
+    worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, head_sha=head_sha)
+    base_sha = existing.base_sha if existing is not None and existing.base_sha else head_sha
+    manifest = _persist_manifest(
+        state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
+    )
+    return WorkSession(worktree=worktree, manifest=manifest, reused=False)
+
+
+def _persist_manifest(
+    state_db: Path,
+    task_id: str,
+    remote: str,
+    *,
+    base_sha: str,
+    target_branch: str,
+) -> Manifest:
+    """Upsert the authoritative manifest row and return it (fatal on exhausted retries).
+
+    ``base_sha`` is the resolved fixed pin (an existing one is preserved by the caller, never
+    re-pinned here). ``pr_base_repo`` is left empty, which :func:`centaur.state.put_manifest`
+    treats as "keep the stored one", so an override recorded at creation survives. The write is
+    authoritative: a failure raises :class:`~centaur.state.StateError` and fails the tool,
+    since nothing downstream can run without the identity binding.
+    """
+    return state.put_manifest(
+        state_db,
+        Manifest(
+            task_id=task_id,
+            target_repo=remote,
+            target_branch=target_branch,
+            base_sha=base_sha,
+        ),
+    )
+
+
+def remove_work_session(session: WorkSession) -> None:
+    """Remove the session's LOCAL checkout (best-effort), leaving the mirror and manifest intact.
+
+    Called by ``land`` on success (or an explicit discard). Only the local working directory is
+    dropped: any commits ``land`` pushed to ``origin/<branch>`` are untouched, so a later
+    reconstruction yields the same committed tree. The durable ``state.db`` manifest row SURVIVES —
+    it is the canonical identity + ``base_sha`` pin, and the work-state projection reads it to
+    report a landed task. Like :func:`remove_worktree`, errors are eaten.
+    """
+    remove_worktree(session.worktree)
+
+
+def worktree_has_changes(worktree: Worktree) -> bool:
+    """Whether the session has any uncommitted change (staged, unstaged, or untracked).
+
+    The session ``.git`` is untrusted (a child turn could write it), so it is scrubbed first and
+    git runs hardened (:func:`_session_git`).
+    """
+    scrub_session_git(worktree)
+    return bool(_session_git("status", "--porcelain", cwd=worktree.path).strip())
+
+
+def commit_all(worktree: Worktree, message: str, *, body: str = "") -> None:
+    """Stage every change in the session (including new files) and commit it.
+
+    ``message`` is the subject; a non-empty ``body`` becomes the commit body (a second ``-m``).
+    The commit is authored, committed, and signed entirely as the host operator: no author override
+    is applied, so the author, committer, and signing configuration (``commit.gpgsign``,
+    ``user.signingkey``) are all the host's. Centaur is an extension of the local operator and
+    deliberately takes no commit attribution. No ``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``, or signing
+    override is ever passed.
+
+    The session ``.git`` is untrusted: it is scrubbed first and git runs hardened (hooks and
+    fsmonitor off, config-injecting env removed), so only the repo-local layer — the one a child
+    can write — is distrusted; host global/system config is honoured.
+    """
+    scrub_session_git(worktree)
+    _session_git("add", "-A", cwd=worktree.path)
+    args = ["commit", "-m", message]
+    if body:
+        args += ["-m", body]
+    _session_git(*args, cwd=worktree.path)
+
+
+def commit_all_if_changed(worktree: Worktree, message: str, *, body: str = "") -> bool:
+    """Commit all changes only when there are any; return whether a commit was made.
+
+    ``git commit`` fails on an empty index, so a stage that produced no change (a no-op re-run, or a
+    change already committed) must not be committed. Used by ``implement`` finalize (with the run's
+    summary as ``body``) and ``land`` (title-only). Scrub-guarded like :func:`commit_all`.
+    """
+    if not worktree_has_changes(worktree):
+        return False
+    commit_all(worktree, message, body=body)
+    return True
+
+
+def session_head_sha(worktree: Worktree) -> str:
+    """The session's current HEAD sha (scrubbed, hardened git)."""
+    scrub_session_git(worktree)
+    return _session_git("rev-parse", "HEAD", cwd=worktree.path).strip()
+
+
+def undo_stray_commits(worktree: Worktree, expected_head: str) -> int:
+    """Undo commits a child turn made, keeping their content; return how many were undone.
+
+    The parent owns every commit: implement's finalize and land commit as the host operator, so the
+    author, committer and signature are the operator's. A sandboxed model can still run
+    ``git commit`` itself, and no prompt can rule that out, so the parent brackets each child turn:
+    it reads HEAD before the turn and calls this afterwards. When HEAD moved, the session branch is
+    soft-reset to ``expected_head``. The child's content stays in the index and working tree, and
+    the parent's next commit records it as the host. Returns ``0`` when HEAD did not move.
+
+    A session the child moved off its task branch (or detached) is left alone and reported as
+    ``0``: resetting would move some other ref, and :func:`push_session_branch` already refuses to
+    push such a session. A missing ``expected_head`` object raises :class:`GitError`.
+    """
+    scrub_session_git(worktree)
+    head = _session_git("rev-parse", "HEAD", cwd=worktree.path).strip()
+    if head == expected_head:
+        return 0
+    live = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree.path).strip()
+    if not worktree.branch or live != worktree.branch:
+        _log.warning(
+            "session %s is on %r, not its task branch %r; not undoing its commits",
+            worktree.path,
+            live,
+            worktree.branch,
+        )
+        return 0
+    count = int(
+        _session_git("rev-list", "--count", f"{expected_head}..HEAD", cwd=worktree.path).strip()
+    )
+    _session_git("reset", "--soft", expected_head, cwd=worktree.path)
+    return count
+
+
+def push_session_branch(worktree: Worktree, *, locks_dir: Path | None = None) -> None:
+    """Push the session branch to ``origin/<branch>`` via the mirror — the ONLY push.
+
+    session → mirror → origin, all in the parent: the session is scrubbed, its branch is fetched
+    (hardened, since ``upload-pack`` runs against the session repo) into the mirror's private
+    ``refs/centaur/sessions/<branch>`` ref, that ref is pushed (non-force) from the parent-owned
+    mirror to ``origin/<branch>``, and the private ref is deleted (best-effort). The private
+    namespace never collides with the mirror's checked-out branch and is outside ``fetch --prune``.
+    Only ``workflows/land.py`` calls this, passing ``locks_dir`` so the mirror-side handoff runs
+    under the per-repo :func:`_repo_lock` (the private ref is per-branch, so it is safe without).
+
+    Defense-in-depth: the live checked-out branch must match ``worktree.branch`` (the deterministic
+    task branch). A child-switched HEAD is refused so it cannot push to another branch with the
+    operator's credentials.
+    """
+    scrub_session_git(worktree)
+    branch = worktree.branch
+    if not branch:
+        raise GitError(f"{worktree.path} is detached; there is no session branch to push")
+    live = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree.path).strip()
+    if live != branch:
+        raise GitError(
+            f"{worktree.path} HEAD is on {live!r}, not the session branch {branch!r}; "
+            f"refusing to push with the operator's credentials."
+        )
+    private = f"refs/centaur/sessions/{branch}"
+    mirror = worktree.mirror
+    lock = (
+        _repo_lock(locks_dir, worktree.repo) if locks_dir is not None else contextlib.nullcontext()
+    )
+    with lock:
+        _session_git(
+            "-C",
+            str(mirror),
+            "fetch",
+            "--no-tags",
+            str(worktree.path),
+            f"+refs/heads/{branch}:{private}",
+        )
+        try:
+            _git("push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror)
+        finally:
+            with contextlib.suppress(GitError):
+                _git("update-ref", "-d", private, cwd=mirror)
+
+
+def open_pull_request(
+    mirror: Path,
+    *,
+    head: str,
+    title: str,
+    body: str,
+    base: str,
+    target: PrTarget = PrTarget(),
+) -> str:
+    """Open a PR for branch ``head`` with the GitHub CLI from the mirror; return its URL.
+
+    ``gh`` runs (via :func:`_gh`, so with :func:`_gh_env`'s pinned ``GH_CONFIG_DIR``) in the
+    parent-owned mirror, whose only remote is the fork ``origin`` — so ``gh`` alone would never see
+    a fork's parent. ``target`` (from :func:`resolve_pr_target`, which infers the parent via
+    ``gh repo view --json isFork,parent`` or applies the manifest's ``pr_base_repo`` override) puts
+    it back: against a parent the command is ``gh pr create --repo <HOST/OWNER/REPO> --head
+    <fork-owner>:<branch>``; the default (within-origin) target runs exactly
+    ``gh pr create --head <branch> --base <base>`` in origin. ``base`` is a branch of the PR's
+    target repo; the caller resolves it (see ``workflows/land.py``).
+
+    **An org-owned fork takes the REST create path.** ``gh pr create --head <org>:<branch>`` is
+    rejected by gh for an organization head (cli/cli#10093), so when ``target.owner_is_org`` the PR
+    is created with ``gh api repos/<parent>/pulls`` (``head`` org-qualified), which the REST API
+    accepts. User-owned forks and within-origin PRs keep ``gh pr create``.
+
+    **An existing PR for the branch is success, not an error.** The create fails when a PR is
+    already open for the head branch — which is exactly the follow-up ``land`` after a PR review fix
+    (land is the sole pusher, so it re-runs against the same branch). The push already updated that
+    PR's commits, so there is nothing more to open: resolve and return the existing PR's URL (on the
+    same target repo, with the same head) rather than raising. Both create paths report this (``gh
+    pr create`` stderr and the REST 422 both say "already exists"). Any other failure raises
+    :class:`GitError` ``gh pr create failed (<rc>): <detail>`` (the PR body is not echoed).
+    """
+    try:
+        if target.owner_is_org:
+            return _create_pr_via_api(
+                mirror, head=head, title=title, body=body, base=base, target=target
+            )
+        return _gh(
+            "pr",
+            "create",
+            *target.repo_args(),
+            "--head",
+            target.head(head),
+            "--base",
+            base,
+            "--title",
+            title,
+            "--body",
+            body,
+            cwd=mirror,
+        )
+    except _GhFailed as exc:
+        if "already exists" in exc.detail.lower():
+            return _existing_pr_url(mirror, head, target=target)
+        raise GitError(f"gh pr create failed ({exc.returncode}): {exc.detail}") from exc
+    except GitError as exc:
+        raise GitError(f"{exc}; cannot open a pull request") from exc
+
+
+def _create_pr_via_api(
+    mirror: Path, *, head: str, title: str, body: str, base: str, target: PrTarget
+) -> str:
+    """Create a PR against ``target.repo`` via the REST API and return its URL.
+
+    The org-owned-fork path: the REST ``POST repos/{owner}/{repo}/pulls`` accepts an org-qualified
+    ``head`` (``<org>:<branch>``) that ``gh pr create`` refuses. Runs through :func:`_gh`, so it
+    inherits the pinned ``GH_CONFIG_DIR`` and the same ``_GhFailed`` handling (the REST 422 for a
+    duplicate carries "already exists", so the caller's idempotent path still fires). ``.url`` of
+    the created PR is returned (the REST field is ``html_url``).
+
+    ``--hostname`` is REQUIRED and taken from the parent slug's host (``target.repo`` is
+    ``HOST/OWNER/REPO``): unlike ``gh pr create``, ``gh api`` does NOT infer the GitHub Enterprise
+    host from the mirror's git remote, defaulting to github.com (a 404 on an enterprise repo).
+    """
+    host, owner_repo = target.repo.split("/", 1)
+    return _gh(
+        "api",
+        "--hostname",
+        host,
+        "--method",
+        "POST",
+        f"repos/{owner_repo}/pulls",
+        "-f",
+        f"title={title}",
+        "-f",
+        f"head={target.head(head)}",
+        "-f",
+        f"base={base}",
+        "-f",
+        f"body={body}",
+        "-q",
+        ".html_url",
+        cwd=mirror,
+    )
+
+
+def _existing_pr_url(mirror: Path, head: str, *, target: PrTarget = PrTarget()) -> str:
+    """The URL of the PR already open for branch ``head`` (``gh pr view`` in the mirror).
+
+    Target-aware like :func:`open_pull_request`: against a parent it views
+    ``<fork-owner>:<branch>`` with ``--repo <parent>``; otherwise the bare branch in origin.
+    """
+    return _gh(
+        "pr",
+        "view",
+        target.head(head),
+        *target.repo_args(),
+        "--json",
+        "url",
+        "-q",
+        ".url",
+        cwd=mirror,
+    )
+
+
+@dataclass(frozen=True)
+class PullRequestRef:
+    """A PR resolved for follow-up: its number, head branch, and base branch."""
+
+    number: int
+    head_branch: str
+    base_branch: str
+
+
+def pull_request_ref(
+    remote: str, pr_url: str, *, repos_dir: Path, locks_dir: Path
+) -> PullRequestRef:
+    """Resolve a PR's number + head/base branches via ``gh`` (run inside the repo's mirror)."""
+    import json as _json
+
+    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir)
+    raw = _gh("pr", "view", pr_url, "--json", "number,headRefName,baseRefName", cwd=mirror)
+    data = _json.loads(raw)
+    return PullRequestRef(
+        number=int(data["number"]),
+        head_branch=str(data["headRefName"]),
+        base_branch=str(data["baseRefName"]),
+    )

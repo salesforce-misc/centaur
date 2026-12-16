@@ -1,17 +1,172 @@
-# README
+# centaur
 
-A repo containing all the basic file templates and general guidelines for any open source project at Salesforce.
+![centaur](assets/centaur.webp)
 
-## Usage
+A local software factory that plans and builds a change against a target repo and opens the PR. It is a CLI whose `centaur mcp` subcommand serves the factory as a set of MCP tools.
 
-It's required that all files must be placed at the top level of your repository.
+## Why centaur
 
-> **NOTE** Your README should contain detailed, useful information about the project!
+centaur is a software factory that runs on your machine, not a shared service you queue behind. It is **zero-infra**[^phoenix]: nothing to deploy, no central cluster to provision, no capacity to ration. The work runs where you already are. Add a user and you add their compute: the factory is distributed by nature, because every operator brings their own.
 
-## CODEOWNERS and GUS info
+Because it is local, it is yours. Point it at different models, loosen or tighten the sandbox, move the budgets around. Bend it to how you actually work. Keep those changes to yourself, or contribute them back upstream. Your call.
 
-Keep the `#ECCN:Open Source` and `#GUSINFO:` lines in `CODEOWNERS`. The template value
-`#GUSINFO:Open Source,Open Source Workflow` is a placeholder: the OSPO records your real
-GUS Scrum Team and Product Tag privately when the repo is made public. If you are happy for
-your team to be public, you may replace it with `#GUSINFO:<GUS Scrum Team>,<GUS Product Tag>`,
-which then takes precedence (keep it current if your team changes).
+[^phoenix]: The one exception is optional tracing, which exports to a local Arize Phoenix you run yourself (a single `docker run`). It is off by default and nothing else depends on it; the first-party toollog telemetry is infra-free.
+
+```
+  ┌──────┐  ┌───────────┐  ┌────────┐  ┌──────┐  ┌─────────┐
+  │ plan │─▶│ implement │─▶│ verify │─▶│ land │─▶│ reflect │
+  └──────┘  └───────────┘  └────────┘  └──────┘  └─────────┘
+```
+
+**plan → implement → verify → land** drafts a plan, builds it, checks its own work, and opens the PR. **reflect** reads an episode back out of the toollog, checks how its PR actually fared, and judges where the turns lost effort, so that can feed the next change. A factory that learns from what it ships, not just one that ships.
+
+## Install
+
+Needs macOS (or Linux), [`uv`](https://docs.astral.sh/uv/getting-started/installation/), `git`, and `gh` (run `gh auth login`).
+
+```bash
+uv tool install centaur-factory --python 3.12
+uv tool update-shell   # once: puts ~/.local/bin on your PATH
+```
+
+To update, run `uv tool upgrade centaur-factory`, then restart your client.
+
+## Configure
+
+`centaur configure` writes `~/.config/centaur/config.toml` (or `$XDG_CONFIG_HOME/centaur/config.toml`).
+
+### Native
+
+```bash
+centaur configure anthropic \
+  --api-key-command "op read op://Private/anthropic/credential"   # or: openai, openrouter
+```
+
+### Gateway
+
+```bash
+centaur configure gateway \
+  --url https://llm-gateway.example.com/v1 \
+  --api-key-command "op read op://Private/llm-gateway/credential"
+```
+
+### Key from an environment variable
+
+```bash
+export ANTHROPIC_API_KEY="<your key>"
+centaur configure anthropic
+```
+
+## Coding harness integration
+
+**Claude Code:**
+
+```bash
+claude mcp add centaur -- centaur mcp
+```
+
+**pi:** `pi install npm:pi-mcp-adapter`, then add to `~/.pi/agent/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "centaur": { "command": "centaur", "args": ["mcp"], "protocolVersion": "auto" }
+  }
+}
+```
+
+**Anything else:** run `centaur mcp` as a stdio MCP server.
+
+Then ask your client to run `centaur_preflight`. It names anything that is missing.
+
+## Working with centaur
+
+centaur executes; your harness converses. centaur takes a `task_id` and a `context` string. Your client fetches the ticket, docs, and review comments, and passes centaur the distilled result.
+
+Every task starts with a manifest: it binds the task to its one repo and base branch and records the requirements (description plus acceptance criteria, named `AC-1..AC-N`) that plan, implement and verify work against. The `task_id` is a caller-chosen handle used verbatim as the branch name and worktree directory, so it must be a safe branch/path token (letters, digits, `.`, `_`, `-`). Derive it from the source work item for correlation. Have your client pull the story and create it:
+
+```text
+"Grab the task details for <task-id> from <my planner> and then create a centaur manifest.
+ It's for git@github.com:salesforce-misc/centaur.git against the main branch."
+  → centaur_manifest_create(task_id="<task-id>",
+                            target_repo="git@github.com:salesforce-misc/centaur.git",
+                            target_branch="main",
+                            description="...", acceptance_criteria=["...", "..."])
+```
+
+From there, every tool takes only the task id:
+
+```text
+"Plan it."
+  → centaur_plan(task_id)                        # draft, returned as markdown
+"Reuse TokenProvider instead of adding a client."
+  → centaur_plan(task_id, context="...")         # revise
+"Approve it and implement."
+  → centaur_plan(task_id, approve=true)
+  → centaur_implement(task_id)                   # commits locally
+"Verify, then land."
+  → centaur_verify(task_id)                      # checks against the acceptance criteria
+  → centaur_land(task_id)                        # pushes and opens the PR
+```
+
+- **One task = one manifest = one repo = one PR.** Split a change into several tasks when it spans repos or several PRs: use `<task-id>` when one task covers the whole change, or `<task-id>-api` / `<task-id>-2` for each task of a split one. Reusing a task id reattaches to that task.
+- **Iterate by steering:** feed verify findings or PR review comments back in with `centaur_implement(task_id, context="...")`.
+- **Requirements changed?** Run `centaur_manifest_update`, then `centaur_plan(task_id, context="...")` to revise, then approve again.
+- **Approval:** a draft also goes through an internal plan reviewer, and the plan is auto-approved when the reviewer signs off.
+
+The manifest mutation tools report what the call did in a `state` field: `centaur_manifest_create` returns `new` when it made the manifest and `revised` when it reattached to an existing one, `centaur_manifest_update` returns `revised`, and `centaur_manifest_abandon` returns `abandoned`.
+
+## MCP tools
+
+| Tool | What it does |
+| --- | --- |
+| `centaur_preflight(check_reasoning=False)` | Readiness check (config, model key, sandbox, `git`, `gh`). Run first. |
+| `centaur_manifest_create(task_id, target_repo, target_branch="", pr_base_repo="", description="", acceptance_criteria=[])` | Binds a task to its one repo and records its requirements (`AC-1..AC-N`). `state` is `new` or `revised`. |
+| `centaur_manifest_update(task_id, description="", acceptance_criteria=[], remove_acceptance_criteria=[])` | Amends the requirements. Follow with `centaur_plan` to revise. |
+| `centaur_manifest_get(task_id)` / `centaur_manifest_list(repo_key="", state_filter="")` | Manifest plus computed work-state; `get` also returns the plan. |
+| `centaur_manifest_abandon(task_id)` | Abandons a task for good and removes its local checkout. |
+| `centaur_plan(task_id, context="", approve=False)` | Drafts, revises (`context`), or approves the plan. Local only; approval gates implement. |
+| `centaur_implement(task_id, context="", rediscover=False)` | Builds the approved plan and commits locally. Never pushes. |
+| `centaur_verify(task_id, context="", pr_url="")` | Runs the repo's own checks and judges the change against the AC. Informs, never gates. |
+| `centaur_land(task_id)` | The only pusher: pushes the branch, opens or updates the PR (fork-aware). |
+| `centaur_reflect(task_id, target_repo, fast=False)` | Read-only review of an episode: cost, lineage, PR outcome. `fast=False` adds an LLM judge. |
+
+## Supported toolchains
+
+If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config and keeps a shared dependency cache across runs.
+
+| Ecosystem | Host config reused |
+| --- | --- |
+| Python (uv / pip) | `pip.conf` |
+| Node (npm / yarn) | `.npmrc` |
+| Java (Maven / Gradle) | `~/.m2/settings.xml` (plaintext credentials only); JDK picked from the root pom |
+| Rust (Cargo) | none (not tested) |
+| Go | none (lightly tested) |
+
+## Secure by default
+
+Every agent turn runs in a kernel-enforced sandbox ([`nono`](https://pypi.org/project/nono-py/): Seatbelt on macOS, Landlock on Linux). It sees only its workspace and a scratch dir, and its network goes through an allow-list proxy that permits only your model provider. centaur makes every commit and push itself, on the host, as you.
+
+To let a build reach a package index, allow its hosts:
+
+```toml
+[sandbox.implement]
+egress_allow = ["pypi.org", "files.pythonhosted.org"]
+```
+
+## Client compatibility
+
+`centaur_plan`, `centaur_implement`, `centaur_verify` and `centaur_reflect` take minutes, so they use the MCP tasks extension and run in the background on clients that support it.
+
+- **Claude Code / FastMCP clients:** works as is.
+- **pi:** needs `pi-mcp-adapter` with `"protocolVersion": "auto"` (see above).
+- **Clients without tasks:** calls run synchronously; raise the client's tool timeout.
+
+## Development
+
+```bash
+make sync
+make check   # lint, types, tests, format: the gate CI runs
+```
+
+The repo's `.mcp.json` (Claude) and `.pi/mcp.json` (pi) run your checkout via `uv run --project .`. The pi config sets `XDG_CONFIG_HOME`/`XDG_STATE_HOME` to `~/.centaur-dev`, so dev config and state stay separate from a release install; to write the dev config, prefix the configure command above with `XDG_CONFIG_HOME=$HOME/.centaur-dev/config uv run`. Contributor guidance lives in `AGENTS.md`.

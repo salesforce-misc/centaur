@@ -1,0 +1,174 @@
+"""``centaur_verify`` gets its work session from ``@requires(WORK_SESSION, pr_url_arg="pr_url")``.
+
+The decorator resolves the target repo (the manifest's, else derived from ``pr_url``), takes the
+task's session lock and opens the session with verify's base (the PR's base branch when a ``pr_url``
+is given, else none). The flow (``run_verify``) is stubbed: these tests pin what the tool resolves
+and records, not the verify turn.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from _toollog_read import recent_tools
+from _work_session import FakeOpen, install_fake_open
+from centaur import state, workspace
+from centaur.config import ImplementConfig, LLMConfig, ServerSettings, Settings
+from centaur.tools import verify as verify_tool
+from centaur.workflows.verify import VerifyResultOut
+
+TARGET = "git@github.com:acme/foo.git"
+PR_URL = "https://github.com/acme/foo/pull/7"
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    server = ServerSettings(
+        llm=LLMConfig(), implement=ImplementConfig(), state_dir=str(tmp_path / "state")
+    )
+    s = Settings(path=tmp_path / "config.toml", server=server)
+    monkeypatch.setattr(verify_tool, "load_settings", lambda: s)
+    return s
+
+
+@pytest.fixture
+def fake_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeOpen:
+    return install_fake_open(monkeypatch, tmp_path / "worktrees")
+
+
+@pytest.fixture
+def pr_refs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Stub ``pull_request_ref`` (no gh, no mirror): the PR's base branch is ``release``."""
+    seen: list[tuple[str, str]] = []
+
+    def fake_ref(
+        remote: str, pr_url: str, *, repos_dir: Path, locks_dir: Path
+    ) -> workspace.PullRequestRef:
+        seen.append((remote, pr_url))
+        return workspace.PullRequestRef(number=7, head_branch="feature", base_branch="release")
+
+    monkeypatch.setattr(workspace, "pull_request_ref", fake_ref)
+    return seen
+
+
+@pytest.fixture
+def flow(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, workspace.WorkSession]]:
+    """Stub the runner and ``run_verify``; record the (inputs, session) the tool hands the flow."""
+    calls: list[tuple[Any, workspace.WorkSession]] = []
+
+    class _Runner:
+        def close(self) -> None: ...
+
+    async def fake_run_verify(
+        inputs: Any, session: workspace.WorkSession, _deps: Any
+    ) -> VerifyResultOut:
+        calls.append((inputs, session))
+        return VerifyResultOut(status="ok", task_id=inputs.task_id, verdict="pass")
+
+    monkeypatch.setattr(verify_tool, "_implement_runner", lambda _s: _Runner())
+    monkeypatch.setattr(verify_tool, "run_verify", fake_run_verify)
+    return calls
+
+
+def _rows(settings: Settings) -> list[dict[str, Any]]:
+    return [r for r in recent_tools(settings.toollog_db) if r["tool"] == "centaur_verify"]
+
+
+def _seed(settings: Settings, task_id: str = "task-1") -> None:
+    state.put_manifest(settings.state_db, state.Manifest(task_id=task_id, target_repo=TARGET))
+
+
+async def test_verify_with_a_manifest_opens_the_session_on_its_repo_with_no_base(
+    settings: Settings,
+    fake_open: FakeOpen,
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    _seed(settings)
+    payload = await verify_tool.centaur_verify(task_id="task-1")
+    assert payload["status"] == "ok"
+    assert fake_open.calls == [{"remote": TARGET, "task_id": "task-1", "base": None}]
+    [(inputs, session)] = flow
+    assert session is fake_open.sessions[0]
+    assert (inputs.target_repo, inputs.task_id) == (TARGET, "task-1")
+    # The lock is released once the tool returns.
+    with workspace.session_lock(settings.state_dir / "locks", "task-1"):
+        pass
+
+
+async def test_verify_with_a_manifest_and_pr_url_uses_the_pr_base(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_refs: list[tuple[str, str]],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    _seed(settings)
+    await verify_tool.centaur_verify(task_id="task-1", pr_url=PR_URL)
+    assert pr_refs == [(TARGET, PR_URL)]
+    assert fake_open.calls == [{"remote": TARGET, "task_id": "task-1", "base": "release"}]
+    assert flow[0][1] is fake_open.sessions[0]
+
+
+async def test_verify_by_pr_without_a_manifest_derives_the_repo_from_the_pr(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_refs: list[tuple[str, str]],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    derived = workspace.remote_from_pr_url(PR_URL)
+    await verify_tool.centaur_verify(task_id="task-1", pr_url=PR_URL)
+    assert pr_refs == [(derived, PR_URL)]
+    assert fake_open.calls == [{"remote": derived, "task_id": "task-1", "base": "release"}]
+    [(inputs, session)] = flow
+    assert session is fake_open.sessions[0]
+    assert inputs.target_repo == derived
+    rows = _rows(settings)
+    assert len(rows) == 1 and rows[0]["status"] == "ok"
+    assert rows[0]["attributes"]["target_repo"] == derived
+
+
+async def test_verify_refuses_an_abandoned_task_even_with_a_pr_url(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_refs: list[tuple[str, str]],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    _seed(settings)
+    state.abandon_manifest(settings.state_db, "task-1")
+    with pytest.raises(state.TaskAbandonedError):
+        await verify_tool.centaur_verify(task_id="task-1", pr_url=PR_URL)
+    assert fake_open.calls == []
+    assert flow == []
+    rows = _rows(settings)
+    assert len(rows) == 1 and rows[0]["status"] == "error"
+
+
+async def test_verify_without_a_manifest_or_pr_url_records_an_error_row(
+    settings: Settings,
+    fake_open: FakeOpen,
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    with pytest.raises(ValueError, match="pass pr_url"):
+        await verify_tool.centaur_verify(task_id="task-1")
+    assert fake_open.calls == []
+    assert flow == []
+    rows = _rows(settings)
+    assert len(rows) == 1 and rows[0]["status"] == "error"
+
+
+async def test_verify_busy_lock_records_an_error_row_and_opens_nothing(
+    settings: Settings,
+    fake_open: FakeOpen,
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    _seed(settings)
+    with workspace.session_lock(settings.state_dir / "locks", "task-1"):
+        with pytest.raises(workspace.SessionBusyError, match="a run is already active"):
+            await verify_tool.centaur_verify(task_id="task-1")
+    assert fake_open.calls == []
+    assert flow == []
+    rows = _rows(settings)
+    assert len(rows) == 1 and rows[0]["status"] == "error"
+    assert rows[0]["manifest_id"] == "task-1"

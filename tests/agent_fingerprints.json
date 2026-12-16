@@ -1,0 +1,1077 @@
+{
+ "discoverer": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "RequireWorkspace",
+     {}
+    ],
+    [
+     "Capability",
+     {}
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "_BoundToolOutputs",
+     {
+      "over_tokens": false
+     }
+    ],
+    [
+     "RepairToolArguments",
+     {}
+    ],
+    [
+     "_ReportExhaustedRetries",
+     {}
+    ],
+    [
+     "_DefaultCaching",
+     {}
+    ],
+    [
+     "_SetToolStrict",
+     {}
+    ],
+    [
+     "Planning",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "RepoGuide",
+   "output_type": "RepoGuide",
+   "tool_retries": 2
+  }
+ },
+ "implementer": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "RequireWorkspace",
+     {}
+    ],
+    [
+     "Capability",
+     {}
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "_BoundToolOutputs",
+     {
+      "over_tokens": false
+     }
+    ],
+    [
+     "RepairToolArguments",
+     {}
+    ],
+    [
+     "_ReportExhaustedRetries",
+     {}
+    ],
+    [
+     "_DefaultCaching",
+     {}
+    ],
+    [
+     "_SetToolStrict",
+     {}
+    ],
+    [
+     "Planning",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "ImplementResult",
+   "output_type": "ImplementResult",
+   "tool_retries": 2
+  }
+ },
+ "judge": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": 150000
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "WithdrawOrphanReadBack",
+     {}
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "reflect_judge",
+   "output_type": "JudgeResult",
+   "tool_retries": 2
+  }
+ },
+ "plan_reviewer": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": true
+     }
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": true
+     }
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": 150000
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "plan_reviewer",
+   "output_type": "PlanReview",
+   "tool_retries": 2
+  }
+ },
+ "planner": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": true
+     }
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": true
+     }
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": 150000
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "planner",
+   "output_type": "PlanContent",
+   "tool_retries": 2
+  }
+ },
+ "reviewer": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": true
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "ReviewResult",
+   "output_type": "ReviewResult",
+   "tool_retries": 2
+  }
+ },
+ "test_author": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "RequireWorkspace",
+     {}
+    ],
+    [
+     "Capability",
+     {}
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "_BoundToolOutputs",
+     {
+      "over_tokens": false
+     }
+    ],
+    [
+     "RepairToolArguments",
+     {}
+    ],
+    [
+     "_ReportExhaustedRetries",
+     {}
+    ],
+    [
+     "_DefaultCaching",
+     {}
+    ],
+    [
+     "_SetToolStrict",
+     {}
+    ],
+    [
+     "Planning",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "WriteTestsResult",
+   "output_type": "WriteTestsResult",
+   "tool_retries": 2
+  }
+ },
+ "verifier": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "RequireWorkspace",
+     {}
+    ],
+    [
+     "Capability",
+     {}
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "_BoundToolOutputs",
+     {
+      "over_tokens": false
+     }
+    ],
+    [
+     "RepairToolArguments",
+     {}
+    ],
+    [
+     "_ReportExhaustedRetries",
+     {}
+    ],
+    [
+     "_DefaultCaching",
+     {}
+    ],
+    [
+     "_SetToolStrict",
+     {}
+    ],
+    [
+     "Planning",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "VerifyResult",
+   "output_type": "VerifyResult",
+   "tool_retries": 2
+  }
+ },
+ "warmer": {
+  "full": {
+   "capabilities": [
+    [
+     "DetectLoops",
+     {
+      "repeated_call_threshold": 4,
+      "repeated_result_threshold": 2,
+      "window": 7
+     }
+    ],
+    [
+     "ToolSearch",
+     {}
+    ],
+    [
+     "PendingMessageDrainCapability",
+     {}
+    ],
+    [
+     "LocalWorkspace",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "RequireWorkspace",
+     {}
+    ],
+    [
+     "Capability",
+     {}
+    ],
+    [
+     "FileSystem",
+     {
+      "read_only": false
+     }
+    ],
+    [
+     "Shell",
+     {}
+    ],
+    [
+     "RepoContext",
+     {}
+    ],
+    [
+     "ClearToolResults",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "_BoundToolOutputs",
+     {
+      "over_tokens": false
+     }
+    ],
+    [
+     "RepairToolArguments",
+     {}
+    ],
+    [
+     "_ReportExhaustedRetries",
+     {}
+    ],
+    [
+     "_DefaultCaching",
+     {}
+    ],
+    [
+     "_SetToolStrict",
+     {}
+    ],
+    [
+     "Planning",
+     {}
+    ],
+    [
+     "WarnNearLimits",
+     {
+      "context_window": null,
+      "critical_remaining_iterations": 10,
+      "max_iterations": 50,
+      "warning_threshold": 0.6
+     }
+    ],
+    [
+     "GuardRedundantCapabilityLoads",
+     {
+      "soft_request_limit": 40
+     }
+    ],
+    [
+     "SurfaceWorkspaceStalls",
+     {}
+    ],
+    [
+     "DeduplicateFileReads",
+     {
+      "context_window": null,
+      "max_tokens": null
+     }
+    ],
+    [
+     "TieredCompaction",
+     {
+      "context_window": null
+     }
+    ],
+    [
+     "ReportContextUsage",
+     {
+      "context_window": 200000
+     }
+    ],
+    [
+     "ToolOutputLimits",
+     {
+      "over_tokens": true
+     }
+    ],
+    [
+     "EnforceSoftLimit",
+     {
+      "soft_request_limit": 40
+     }
+    ]
+   ],
+   "model_settings": {
+    "cache": true,
+    "thinking": "high"
+   },
+   "name": "RepoGuide",
+   "output_type": "RepoGuide",
+   "tool_retries": 2
+  }
+ }
+}

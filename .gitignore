@@ -1,0 +1,23 @@
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+.coverage
+
+# Local scratch: planning specs, not part of the repo
+.specs/
+
+# Editor and agent tooling
+.claude/
+.cursor/
+.vscode/
+.idea/
+
+# OS and local env
+.DS_Store
+.env
+.env.*
