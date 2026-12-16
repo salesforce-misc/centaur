@@ -1,8 +1,10 @@
-"""Fixtures shared by the build-env tests (``test_buildenv*.py``) and ``test_sandbox_runner.py``.
+"""Shared test fixtures.
 
-Only what those split files share lives here: a fake nono proxy, the host Maven ``settings.xml``,
-a Maven worktree built from a pom template, and the ``__deps__``/scratch/settings helpers. Tests
-read these through the fixtures, never by importing this module.
+An autouse fixture gives every test a throwaway host git identity, so the suite never depends on
+(or signs with) the developer's or CI runner's own git config. The rest is shared by the build-env
+tests (``test_buildenv*.py``) and ``test_sandbox_runner.py``: a fake nono proxy, the host Maven
+``settings.xml``, a Maven worktree built from a pom template, and the ``__deps__``/scratch/settings
+helpers. Tests read these through the fixtures, never by importing this module.
 """
 
 from __future__ import annotations
@@ -119,6 +121,28 @@ class HostMavenSettings:
         path = home / ".m2" / "settings.xml"
         path.write_text(self.xml)
         return path
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_git(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A test-owned global git config: an identity, and no commit signing.
+
+    Parent-side commits take the author from the host's global git config, as they should in real
+    use. A test must not depend on the machine's config (a fresh CI runner has no identity), nor
+    sign with the developer's key. Tests that need a specific identity set their own
+    ``GIT_CONFIG_GLOBAL`` on top of this.
+    """
+    gitconfig = tmp_path_factory.mktemp("git-home") / "gitconfig"
+    gitconfig.write_text(
+        "[user]\n\tname = Test User\n\temail = test@example.com\n"
+        "[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture
