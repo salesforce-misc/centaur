@@ -80,6 +80,7 @@ _LINUX_FILES = (
     "/etc/passwd",
     "/etc/group",
     "/etc/resolv.conf",
+    "/etc/gitconfig",
     "/proc/cpuinfo",
     "/dev/null",
     "/dev/urandom",

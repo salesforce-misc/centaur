@@ -48,6 +48,11 @@ _READ_FILES = (
     "/etc/localtime",
     "/etc/os-release",
     "/etc/ssl/openssl.cnf",
+    # git's system config: git aborts when one exists but can't be read. System-wide settings
+    # (safe.directory, core.autocrlf), not credentials; a credential helper it names runs only if
+    # its binary is granted too.
+    "/etc/gitconfig",
+    "/etc/gitattributes",
     "/proc/cpuinfo",
     "/proc/meminfo",
     "/proc/stat",

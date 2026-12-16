@@ -75,6 +75,8 @@ def contribute(facts: HostFacts) -> Contribution:
     dev = developer_dir(facts)
     return Contribution(
         read_dirs=(*_READ_DIRS, *((dev,) if dev is not None else ())),
+        # The developer-tools git reads these as its system config and aborts on an unreadable one.
+        read_files=("/etc/gitconfig", "/etc/gitattributes"),
         rw_files=("/dev/null",),
         # The real developer tools run before the /usr/bin shims, which would swap TMPDIR for an
         # ungranted /var/folders dir. Toolchain dirs (Homebrew git) still go first.
