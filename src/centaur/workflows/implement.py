@@ -94,6 +94,7 @@ from centaur.plans import PlanContent
 from centaur.requirements import Requirements, render_requirements_prompt
 from centaur.sandbox import AgentTurn, AgentTurnResult, AgentTurnRunner, SandboxError
 from centaur.sandbox.buildenv import BuildEnv, prepare_build_env
+from centaur.sandbox.host import host_profile
 from centaur.workflows.plan import (
     context_repos_payload,
     create_context_checkouts,
@@ -320,6 +321,7 @@ def _record(
                 java_home=build.java_home if build else None,
                 maven_settings=bool(build and build.maven_build),
                 host_config_reused=build.host_config_reused if build else (),
+                host=host_profile(),
             )
             if runner is not None
             else None

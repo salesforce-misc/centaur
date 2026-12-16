@@ -34,6 +34,7 @@ from centaur.config import ReasoningEffort, Settings
 from centaur.requirements import AcceptanceCriterion, render_requirements_prompt
 from centaur.sandbox import AgentTurn, AgentTurnRunner, SandboxError
 from centaur.sandbox.buildenv import BuildEnv, prepare_build_env
+from centaur.sandbox.host import host_profile
 
 _VERIFY_CHILD = "centaur.agents.verify.child"
 
@@ -317,6 +318,7 @@ def _record(
                 java_home=build.java_home if build else None,
                 maven_settings=bool(build and build.maven_build),
                 host_config_reused=build.host_config_reused if build else (),
+                host=host_profile(),
             )
             if runner is not None
             else None

@@ -956,6 +956,7 @@ def sandbox_attributes(
     java_home: Path | None = None,
     maven_settings: bool = False,
     host_config_reused: Sequence[str] = (),
+    host: Any = None,
 ) -> dict[str, Any] | None:
     """The resolved sandbox policy as a turnlog ``sandbox`` blob (queryable), or None.
 
@@ -965,6 +966,7 @@ def sandbox_attributes(
     implement/verify turns it also records the build env: the ``__deps__`` cache root, the granted
     ``JAVA_HOME``, whether a Maven ``settings.xml`` was staged, and the NAMES of the ecosystems
     whose host config was reused (never any file contents, repo ids, URLs or credential values).
+    ``host_os`` / ``host_providers`` name the host profile the grants came from.
 
     Best-effort: a shape mismatch returns None rather than failing the (already best-effort) record.
     """
@@ -986,6 +988,8 @@ def sandbox_attributes(
             "java_home": str(java_home) if java_home is not None else None,
             "maven_settings": bool(maven_settings),
             "host_config_reused": list(host_config_reused),
+            "host_os": getattr(host, "os_name", None),
+            "host_providers": list(getattr(host, "providers", ()) or ()),
         }
     except Exception:  # noqa: BLE001 - telemetry shape is best-effort; never fail the record
         return None

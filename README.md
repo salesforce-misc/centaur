@@ -22,7 +22,7 @@ Because it is local, it is yours. Point it at different models, loosen or tighte
 
 ## Install
 
-Needs macOS (or Linux), [`uv`](https://docs.astral.sh/uv/getting-started/installation/), `git`, and `gh` (run `gh auth login`).
+Needs macOS or Linux (Debian/Ubuntu, RHEL/Fedora, or another distro on a generic profile), [`uv`](https://docs.astral.sh/uv/getting-started/installation/), `git`, and `gh` (run `gh auth login`).
 
 ```bash
 uv tool install centaur-factory --python 3.12
@@ -135,12 +135,14 @@ The manifest mutation tools report what the call did in a `state` field: `centau
 
 If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config and keeps a shared dependency cache across runs.
 
+Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-managed Python are found and made available read-only; `centaur_preflight` reports which were detected.
+
 | Ecosystem | Host config reused |
 | --- | --- |
 | Python (uv / pip) | `pip.conf` |
 | Node (npm / yarn) | `.npmrc` |
 | Java (Maven / Gradle) | `~/.m2/settings.xml` (plaintext credentials only); JDK picked from the root pom |
-| Rust (Cargo) | none (not tested) |
+| Rust (Cargo, via rustup) | none (lightly tested) |
 | Go | none (lightly tested) |
 
 ## Secure by default

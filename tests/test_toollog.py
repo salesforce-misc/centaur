@@ -930,7 +930,20 @@ def test_sandbox_attributes_records_reachable_set_and_loopback() -> None:
         "java_home": None,
         "maven_settings": False,
         "host_config_reused": [],
+        "host_os": None,
+        "host_providers": [],
     }
+
+
+def test_sandbox_attributes_names_the_host_profile() -> None:
+    from centaur.config import ResolvedSandboxPolicy
+    from centaur.sandbox.host import HostProfile
+
+    host = HostProfile(os_name="debian", providers=("debian", "homebrew"))
+    attrs = toollog.sandbox_attributes(ResolvedSandboxPolicy(), host=host)
+    assert attrs is not None
+    assert attrs["host_os"] == "debian"
+    assert attrs["host_providers"] == ["debian", "homebrew"]
 
 
 def test_sandbox_attributes_marks_open_egress_without_a_host_list() -> None:

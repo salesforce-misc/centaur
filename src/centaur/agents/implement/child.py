@@ -75,7 +75,7 @@ def _shell_env(job: dict[str, Any]) -> dict[str, str]:
     """The parent-resolved ``shell_safe`` env for the Coder's Shell (payload ``_shell_env`` key).
 
     Resolved once in the parent (``buildenv.resolve_shell_env``) and handed across the boundary, so
-    the shell gets the SAME execution config (proxy routing, TMPDIR, CA, DEVELOPER_DIR) the sandbox
+    the shell gets the SAME execution config (proxy routing, TMPDIR, CA, host env) the sandbox
     set on the process — secret-free by construction. Empty when absent (older payload / non-coder).
     """
     raw = job.get("_shell_env") or {}

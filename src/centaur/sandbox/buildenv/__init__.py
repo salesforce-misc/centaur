@@ -33,7 +33,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from centaur.sandbox._host import _ca_bundle_env, _developer_dir_env
 from centaur.sandbox.buildenv._paths import BuildEnvError
 from centaur.sandbox.buildenv.caches import _cache_env, ensure_deps_root
 from centaur.sandbox.buildenv.hostconfig import (
@@ -48,12 +47,12 @@ from centaur.sandbox.buildenv.indexes import (
     _uv_env,
 )
 from centaur.sandbox.buildenv.java import (
-    _java_home,
     _truststore_flags,
     ensure_jdk_truststore,
     pom_java_release,
 )
 from centaur.sandbox.buildenv.maven import _MAVEN_HOST_SETTINGS, _maven_args
+from centaur.sandbox.host import HostProfile, host_profile
 
 if TYPE_CHECKING:
     from nono_py import ProxyHandle
@@ -113,6 +112,7 @@ def resolve_shell_env(
     maven_settings: Path | None = None,
     staged_configs: Sequence[tuple[str, Path]] = (),
     package_indexes: PackageIndexes | None = None,
+    profile: HostProfile | None = None,
 ) -> dict[str, str]:
     """The SINGLE source of the ``shell_safe`` env: non-secret execution config for build/test.
 
@@ -129,8 +129,11 @@ def resolve_shell_env(
 
     The set:
     * ``TMPDIR`` = the sandbox scratch dir, so ``uv``/``pip`` write temp files under a granted root.
-    * CA bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``) so TLS verifies against the system roots.
-    * ``DEVELOPER_DIR`` so the ``/usr/bin`` libxcselect shims re-exec the real tool.
+    * CA bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``) so TLS verifies against the system roots,
+      pointing at the RESOLVED bundle (the granted target, not a symlink such as
+      ``/etc/ssl/cert.pem``). ``REQUESTS_CA_BUNDLE`` covers ``requests``/``pip``.
+    * the host profile's env (e.g. macOS's ``DEVELOPER_DIR``, so the ``/usr/bin`` libxcselect
+      shims re-exec the real tool; rustup's ``RUSTUP_HOME``).
     * proxy ROUTING vars (see ``_PROXY_ROUTING_VARS``) so network egress goes through the proxy.
     * with ``deps_root``: every ``_DEPS_ENV`` cache var under it, ``GOFLAGS=-modcacherw``, and
       ``MAVEN_ARGS`` (``-Dmaven.repo.local``, the file-lock flag, the truststore flags when the p12
@@ -158,8 +161,11 @@ def resolve_shell_env(
     would truncate; we fail loudly instead.
     """
     env: dict[str, str] = {"TMPDIR": str(scratch)}
-    env.update(_ca_bundle_env())
-    env.update(_developer_dir_env())
+    host = profile or host_profile()
+    if host.ca_bundle is not None:
+        env["SSL_CERT_FILE"] = str(host.ca_bundle)
+        env["REQUESTS_CA_BUNDLE"] = str(host.ca_bundle)
+    env.update(host.env)
     for key, value in proxy.env_vars().items():
         if key in _PROXY_ROUTING_VARS:
             env[key] = value
@@ -180,6 +186,11 @@ def resolve_shell_env(
     if deps_root is not None:
         env.update(_pip_index_env(indexes, staged_ecosystems))
     return env
+
+
+def _java_home(release: int | None) -> Path | None:
+    """The host JDK for ``release`` (from the host profile's JDK lookups), or ``None``."""
+    return host_profile().find_jdk(release)
 
 
 def prepare_build_env(settings: Settings, worktree: Path) -> BuildEnv:

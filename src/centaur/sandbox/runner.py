@@ -16,11 +16,10 @@ State crosses the boundary as serialized files: the parent writes ``input.json``
 ``result.json``, and appends progress lines to ``progress.ndjson`` that the parent can tail.
 
 Implement/verify turns also get a build env resolved in the parent — the ``__deps__`` caches, reused
-host build config, the target JDK and its truststore; see :mod:`centaur.sandbox.buildenv`. Host
-facts both halves need (the CA bundle, ``DEVELOPER_DIR``) live in :mod:`centaur.sandbox._host`.
-
-The child PATH puts ``$DEVELOPER_DIR/usr/bin`` ahead of ``/usr/bin`` so ``make`` and the other
-developer tools run the real binary, which keeps the turn's ``TMPDIR``, not Apple's shim.
+host build config, the target JDK and its truststore; see :mod:`centaur.sandbox.buildenv`. What the
+child needs from this machine (system read roots, toolchain dirs, PATH order, the CA bundle, env
+such as ``DEVELOPER_DIR``) comes from the :class:`~centaur.sandbox.host.HostProfile`; the runner has
+no OS- or package-manager-specific knowledge of its own.
 """
 
 from __future__ import annotations
@@ -47,7 +46,6 @@ from nono_py import (
 )
 
 from centaur.config import ResolvedSandboxPolicy
-from centaur.sandbox._host import _developer_dir, _system_ca_bundle
 
 # _PROXY_ROUTING_VARS defines the routing/confined split: the routing vars ride in shell_safe (see
 # resolve_shell_env); the rest of the proxy env (the token) only in _confined_env.
@@ -58,46 +56,13 @@ from centaur.sandbox.buildenv import (  # noqa: F401
 )
 from centaur.sandbox.buildenv.hostconfig import _stage_host_configs
 from centaur.sandbox.buildenv.maven import _stage_maven_settings
+from centaur.sandbox.host import HostProfile, host_profile
 
 logger = logging.getLogger(__name__)
 
 
 class SandboxError(RuntimeError):
     """Raised when a sandboxed agent turn cannot be constructed or run."""
-
-
-# Minimal system read roots a sandboxed Python turn needs to start the interpreter, resolve the
-# dyld shared cache, load system libraries, verify TLS, and run git/coreutils. Deliberately narrow:
-# nothing under /Users, /Library (beyond Apple), keychains, or other runs' state is granted, so it
-# is denied by never being granted. Only existing directories are added.
-_SYSTEM_READ_ROOTS: tuple[str, ...] = (
-    "/usr/lib",
-    "/usr/libexec",
-    "/System",
-    "/Library/Apple",
-    "/private/var/db/dyld",
-    "/var/db/dyld",
-    "/usr/bin",
-    "/bin",
-    "/usr/sbin",
-    "/sbin",
-    "/private/var/select",
-    "/private/etc/ssl",
-    "/etc/ssl",
-    "/usr/share",
-    "/opt/homebrew",
-    # Timezone database: ``/usr/share/zoneinfo`` is a symlink to ``/var/db/timezone/zoneinfo`` on
-    # macOS, so granting ``/usr/share`` alone does not let the child follow it (zoneinfo lookups
-    # fail with "No time zone found"). Grant the target too. Only added if it exists.
-    "/var/db/timezone",
-    # Xcode Command Line Tools: the macOS ``git`` shim resolves the active developer dir here, and
-    # tools like git/clang live under it. Without it ``git`` fails with an xcode-select error.
-    "/Library/Developer/CommandLineTools",
-)
-
-# Device files every command expects. ``/dev/null`` must be read-write (git opens it rw); these are
-# granted individually so no broader ``/dev`` access is opened.
-_SYSTEM_RW_FILES: tuple[str, ...] = ("/dev/null",)
 
 
 @dataclass(frozen=True)
@@ -178,14 +143,14 @@ class AgentTurnResult:
         return self.exit_code == 0
 
 
-# Host tools the sandbox child must reach that are not guaranteed on the system PATH:
-#   git — the harness FileSystem search tool execs it for .gitignore-aware enumeration; without a
-#         real one on PATH it resolves to the Apple stub /usr/bin/git, which pops the "install
-#         command line developer tools" dialog.
+# Host tools the sandbox child must reach wherever they are installed:
+#   git — the harness FileSystem search tool execs it for .gitignore-aware enumeration (on macOS,
+#         without a real one on PATH it resolves to the Apple stub /usr/bin/git, which pops the
+#         "install command line developer tools" dialog).
 #   uv  — the implement bootstrap/test turns run `uv sync` / `uv run`; uv commonly lives under
-#         ~/.local/bin, which is neither on the child PATH nor a read root.
+#         ~/.local/bin, which no provider covers.
 # Each is resolved in the unsandboxed parent via shutil.which, so the location is correct across
-# install layouts / platforms rather than hardcoded.
+# install layouts rather than hardcoded.
 _CHILD_TOOLS: tuple[str, ...] = ("git", "uv")
 
 
@@ -207,33 +172,17 @@ def _tool_bin_dirs() -> list[Path]:
     return dirs
 
 
-def _child_path() -> str:
-    """PATH for the sandbox child: venv bin, host tool dirs (git/uv), developer ``usr/bin``, system.
+def _child_path(profile: HostProfile | None = None) -> str:
+    """PATH for the sandbox child: venv bin, toolchain dirs, git/uv dirs, then the system.
 
-    Prepending the dirs of the real ``git`` and ``uv`` (see ``_CHILD_TOOLS``) makes those execs
-    resolve to working binaries inside the sandbox — without git, the search tool hits the Apple
-    stub and pops the Xcode CLT dialog; without uv, the implement bootstrap can't ``uv sync``.
-    Resolved at runtime; if a tool is absent its dir is not added (git → search falls back to find).
-
-    The active developer dir's ``usr/bin`` (``$DEVELOPER_DIR/usr/bin``, already a read root) goes
-    just before the first ``/usr/bin``: the ``/usr/bin`` shims (``make``, ``clang``, ``python3``)
-    replace ``TMPDIR`` with the per-user ``/var/folders`` dir, which the sandbox does not grant, so
-    everything they run fails; the real tools keep the turn's ``TMPDIR``. It sits after the tool
-    dirs because the developer-tools ``git`` reads ``/etc/gitconfig``, which the sandbox denies, so
-    a homebrew git must still win. No developer dir (e.g. Linux) → no entry.
+    The order is laid out by :meth:`HostProfile.child_path`: the venv's bin first, then toolchain
+    bin dirs the host providers found (Homebrew, a Node version manager, rustup), then the dirs of
+    the real ``git``/``uv`` on the parent's PATH, then the host's pre-system dirs (macOS's developer
+    ``usr/bin``, so the real ``make``/``clang`` beat Apple's TMPDIR-swapping shims), then
+    ``/usr/bin`` and ``/bin``, then fallbacks such as uv-managed interpreters.
     """
-    entries = [str(Path(sys.prefix) / "bin")]
-    for bin_dir in _tool_bin_dirs():
-        entry = str(bin_dir)
-        if entry not in entries:
-            entries.append(entry)
-    entries += ["/usr/bin", "/bin"]
-    dev_dir = _developer_dir()
-    if dev_dir is not None:
-        dev_bin = dev_dir / "usr" / "bin"
-        if dev_bin.is_dir() and str(dev_bin) not in entries:
-            entries.insert(entries.index("/usr/bin"), str(dev_bin))
-    return os.pathsep.join(entries)
+    profile = profile or host_profile()
+    return profile.child_path(first=(Path(sys.prefix) / "bin",), extra_tools=_tool_bin_dirs())
 
 
 def _python_paths() -> list[str]:
@@ -260,57 +209,38 @@ def _runtime_read_roots() -> list[Path]:
     return roots
 
 
-def _existing_dirs(paths: Sequence[str]) -> list[Path]:
-    seen: dict[Path, None] = {}
-    for raw in paths:
-        try:
-            resolved = Path(raw).resolve(strict=True)
-        except OSError:
-            continue
-        if resolved.is_dir():
-            seen.setdefault(resolved, None)
-    return list(seen)
-
-
 def _build_capabilities(
     turn: AgentTurn,
     scratch: Path,
     proxy: ProxyHandle,
     loopback_ports: tuple[int, ...] = (),
+    profile: HostProfile | None = None,
 ) -> CapabilitySet:
     caps = CapabilitySet()
-    for root in _existing_dirs(_SYSTEM_READ_ROOTS):
+    profile = profile or host_profile()
+    # What this host needs (system roots, toolchain trees, the developer dir, the CA bundle and
+    # device files), resolved and filtered to existing paths by the host providers.
+    for root in profile.read_dirs:
         caps.allow_path(str(root), AccessMode.READ)
+    for file in profile.read_files:
+        caps.allow_file(str(file), AccessMode.READ)
+    if profile.ca_bundle is not None:
+        # Grant the bundle's directory, not just the file: a subprocess (uv, curl, pip) opens it
+        # through a symlink such as /etc/ssl/cert.pem and must be able to follow it.
+        caps.allow_file(str(profile.ca_bundle), AccessMode.READ)
+        caps.allow_path(str(profile.ca_bundle.parent), AccessMode.READ)
+    for device in profile.rw_files:
+        caps.allow_file(str(device), AccessMode.READ_WRITE)
     for root in _runtime_read_roots():
         caps.allow_path(str(root), AccessMode.READ)
     # The dirs holding git/uv (so the child can exec them; also on the child PATH). Read-only.
     # uv-managed interpreters live under __deps__/uv-python (UV_PYTHON_INSTALL_DIR), granted below.
     for bin_dir in _tool_bin_dirs():
         caps.allow_path(str(bin_dir), AccessMode.READ)
-    # The active developer dir, so the /usr/bin libxcselect shims (make/otool/clang/…) can re-exec
-    # the real tool under it instead of failing and popping the CLT install dialog. The CLT path is
-    # already a system read root, but a full-Xcode host points elsewhere, so grant the resolved dir
-    # explicitly. See _developer_dir / _child_env (DEVELOPER_DIR).
-    dev_dir = _developer_dir()
-    if dev_dir is not None:
-        caps.allow_path(str(dev_dir), AccessMode.READ)
     for root in turn.read_roots:
         caps.allow_path(str(_require_dir(root, "read root")), AccessMode.READ)
     for root in turn.write_roots:
         caps.allow_path(str(_require_dir(root, "write root")), AccessMode.READ_WRITE)
-    # The system CA bundle. ``/etc/ssl/cert.pem`` is often a symlink (for example to a
-    # corporate CA bundle elsewhere on disk). Python's own TLS works from the resolved file, but
-    # a subprocess (uv, curl, pip) opens the bundle via the ``/etc/ssl/cert.pem`` path and must be
-    # able to FOLLOW the symlink — so grant the resolved bundle's directory, not just the file, or
-    # TLS fails with UnknownIssuer / "error setting certificate verify locations".
-    ca = _system_ca_bundle()
-    if ca is not None:
-        caps.allow_file(str(ca), AccessMode.READ)
-        if ca.parent.is_dir():
-            caps.allow_path(str(ca.parent), AccessMode.READ)
-    for device in _SYSTEM_RW_FILES:
-        if Path(device).exists():
-            caps.allow_file(device, AccessMode.READ_WRITE)
     caps.allow_path(str(scratch), AccessMode.READ_WRITE)
     # The persistent dependency caches (implement/verify only) and the selected host JDK.
     if turn.deps_root is not None:
@@ -349,7 +279,7 @@ def _confined_env(turn: AgentTurn, scratch: Path, proxy: ProxyHandle) -> dict[st
     """
     env = {
         "HOME": "/var/empty",
-        # venv bin + the real git/uv dirs + developer usr/bin + system; see _child_path for why.
+        # venv bin + toolchain and git/uv dirs + pre-system dirs + system; see _child_path.
         "PATH": _child_path(),
         "LC_ALL": "C",
         "PYTHONPATH": os.pathsep.join(_python_paths()),

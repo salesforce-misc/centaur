@@ -55,6 +55,7 @@ from centaur.agents.reflect.types import (
 )
 from centaur.config import ModelTurn, Settings
 from centaur.sandbox import AgentTurn, AgentTurnRunner
+from centaur.sandbox.host import host_profile
 
 _REFLECT_TOOL = "centaur_reflect"
 _JUDGE_CHILD = "centaur.agents.reflect.child"
@@ -667,7 +668,9 @@ async def _judge_turn(
         timer=timer,
         model=model_id,
         metrics=metrics,
-        sandbox=toollog.sandbox_attributes(runner.policy, derived_hosts=settings.model_hosts),
+        sandbox=toollog.sandbox_attributes(
+            runner.policy, derived_hosts=settings.model_hosts, host=host_profile()
+        ),
         attributes={
             "stage": "judge",
             "task_id": inputs.task_id,
