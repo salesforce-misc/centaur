@@ -15,6 +15,10 @@ credential check (``model_api_key``) resolves the key of every DISTINCT provider
 ``[llm.gateway].api_key_command``) is set (it runs parent-side) — never the value. The
 ``llm_backend`` check reports the backend (native, or the gateway's ``[llm.gateway].base_url``).
 
+The ``host`` check reports the detected host profile (OS and toolchain providers; see
+:mod:`centaur.sandbox.host`). An unrecognized Linux distro still runs, on the generic Linux profile,
+and is reported ``ready`` with a warning.
+
 A missing or invalid config file (:class:`MissingConfigError` / :class:`ConfigError`) makes the
 report not-ready with that message under ``config``; preflight never writes a config file
 (``centaur configure`` does).
@@ -59,6 +63,7 @@ from centaur.config import (
     load_settings,
     model_provider,
 )
+from centaur.sandbox.host import host_profile
 
 CheckStatus = Literal["ready", "failed", "skipped"]
 
@@ -117,6 +122,7 @@ async def run_preflight(
     results["config"] = CheckResult("ready", f"loaded {settings.path}")
     results["context_repos"] = _context_repos(settings)
     results["sandbox"] = _sandbox()
+    results["host"] = _host()
     results["sandbox_policy"] = _sandbox_policy(settings)
     results["tasks"] = _tasks_extension()
     results["observability"] = _observability(settings)
@@ -147,6 +153,19 @@ def _sandbox() -> CheckResult:
     if nono_py.is_supported():
         return CheckResult("ready", f"nono supported on {nono_py.support_info().platform}")
     return CheckResult("failed", "nono sandbox is not supported on this platform")
+
+
+def _host() -> CheckResult:
+    """The detected host profile: OS, toolchain providers, and any warnings (never fatal)."""
+    try:
+        profile = host_profile()
+    except Exception as exc:  # noqa: BLE001 - detection problems are reportable, never fatal here
+        return CheckResult("failed", f"host detection failed: {type(exc).__name__}: {exc}")
+    toolchains = ", ".join(profile.providers[1:]) or "none"
+    detail = f"{profile.os_name} ({profile.userland} userland); toolchains: {toolchains}"
+    if profile.warnings:
+        return CheckResult("ready", f"WARNING: {'; '.join(profile.warnings)}. {detail}")
+    return CheckResult("ready", detail)
 
 
 def _sandbox_policy(settings: Settings) -> CheckResult:

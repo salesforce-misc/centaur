@@ -192,7 +192,7 @@ def test_capabilities_cover_ca_bundle_dir_and_zoneinfo(tmp_path: Path, real_sand
         caps = runner_mod._build_capabilities(_turn(), scratch, r._proxy)
     finally:
         r.close()
-    ca = runner_mod._system_ca_bundle()
+    ca = runner_mod.host_profile().ca_bundle
     if ca is not None:
         assert caps.path_covered(str(ca)), "resolved CA bundle must be readable"
         assert caps.path_covered(str(ca.parent)), "CA bundle dir must be readable (follow symlink)"
@@ -219,7 +219,7 @@ def test_resolve_shell_env_is_shell_safe_and_excludes_the_proxy_token(tmp_path: 
     # Proxy routing is present; the token is NOT (it belongs to the confined set only).
     assert shell_env.get("HTTP_PROXY") or shell_env.get("http_proxy")
     assert "NONO_PROXY_TOKEN" not in shell_env
-    ca = runner_mod._system_ca_bundle()
+    ca = runner_mod.host_profile().ca_bundle
     if ca is not None:
         assert shell_env["SSL_CERT_FILE"] == str(ca)
 
@@ -329,3 +329,59 @@ def test_child_connects_to_parent_loopback_service_only_when_port_allow_listed(
         assert res2.result["connect_ok"] is True
     finally:
         srv.close()
+
+
+def test_host_profile_lets_the_agent_stack_and_build_tools_run(
+    tmp_path: Path, real_sandbox: None
+) -> None:
+    # End to end on whatever host runs the suite: the child imports the agent stack (which reads
+    # host files at import time, such as /etc/mime.types on Linux) and runs the commands a build
+    # turn relies on, with the shell env and grants the host profile produced.
+    import shutil
+    import subprocess
+
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    (work / "README.md").write_text("hello\n")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(work), "commit", "-qm", "init"], check=True)
+    deps = tmp_path / "deps"
+    deps.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    commands = {
+        "sh": ["sh", "-c", "echo ok"],
+        "cat": ["cat", "README.md"],
+        "sed": ["sed", "-n", "1p", "README.md"],
+        "grep": ["grep", "-c", "hello", "README.md"],
+        "find": ["find", ".", "-maxdepth", "1", "-name", "README.md"],
+        # macOS mktemp prefers the per-user _CS_DARWIN_USER_TEMP_DIR (an ungranted
+        # /var/folders dir) over $TMPDIR, so name the scratch dir explicitly. GNU and BSD both
+        # honour -p.
+        "mktemp": ["sh", "-c", 'mktemp -p "$TMPDIR"'],
+        "git_status": ["git", "status", "--short"],
+        "git_log": ["git", "log", "--oneline", "-1"],
+    }
+    if shutil.which("uv"):
+        commands["uv"] = ["uv", "--version"]
+
+    runner = _runner()
+    try:
+        result = runner.run(
+            _turn(write_roots=(work,), deps_root=deps, timeout_seconds=120),
+            {"smoke": {"cwd": str(work), "commands": commands}},
+            scratch=scratch,
+        )
+    finally:
+        runner.close()
+
+    assert result.ok, result.stderr
+    assert result.result is not None
+    smoke = result.result["smoke"]
+    assert smoke["import"] == "ok"
+    ran = smoke["commands"]
+    failed = {name: r for name, r in ran.items() if r["rc"] != 0}
+    assert failed == {}
+    assert ran["cat"]["out"] == "hello"
+    assert ran["git_log"]["out"].endswith(" init")

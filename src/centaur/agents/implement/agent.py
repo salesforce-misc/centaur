@@ -88,9 +88,10 @@ def _coder_shell_env(shell_env: dict[str, str]) -> dict[str, str]:
     maintain, no way to leak a secret.
 
     ``shell_env`` carries the sandbox proxy routing vars, ``TMPDIR`` (the scratch dir), the CA
-    bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``), and ``DEVELOPER_DIR``. On top of it this adds
-    the bits the Coder layer owns: a **writable HOME + XDG dirs**, so git config and uv/pip caches
-    land somewhere permitted instead of the unwritable ``/var/empty``.
+    bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``), and the host profile's env (e.g.
+    ``DEVELOPER_DIR``). On top of it this adds the bits the Coder layer owns: a **writable HOME +
+    XDG dirs**, so git config and uv/pip caches land somewhere permitted instead of the unwritable
+    ``/var/empty``.
 
     HOME lives under ``$TMPDIR`` (the sandbox scratch dir — the one always-writable path), NOT under
     the worktree: a home in the worktree would be swept into ``git add -A`` by finalize (and
@@ -383,7 +384,7 @@ def _coder_agent(
     params = AgentParams(**model_kw)
     caps: list[Any] = [
         # Writable (read_only defaults False). env= reaches the Coder's bundled Shell: the parent-
-        # resolved shell_safe env (proxy routing + TMPDIR + CA + DEVELOPER_DIR) + a writable HOME
+        # resolved shell_safe env (proxy routing + TMPDIR + CA + host env) + a writable HOME
         # (not /var/empty). See _coder_shell_env.
         LocalWorkspace(str(worktree), env=_coder_shell_env(shell_env)),
         # bundles file tools + unrestricted shell + RepoContext. Its default guidance is Python-

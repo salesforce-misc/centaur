@@ -1,4 +1,8 @@
-"""Java: locating the host JDK, the pom's target release, and the system-CA PKCS12 truststore."""
+"""Java: the pom's target release and the system-CA PKCS12 truststore.
+
+Locating a JDK for a release is host-specific, so it lives with the host providers
+(:meth:`centaur.sandbox.host.HostProfile.find_jdk`).
+"""
 
 from __future__ import annotations
 
@@ -9,8 +13,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from centaur.sandbox._host import _system_ca_bundle
 from centaur.sandbox.buildenv._paths import _require_spacefree
+from centaur.sandbox.host import host_profile
 
 logger = logging.getLogger(__name__)
 
@@ -30,27 +34,9 @@ def _truststore_flags(deps_root: Path) -> list[str]:
     ]
 
 
-_JAVA_HOME_TOOL = "/usr/libexec/java_home"
-
-
-def _java_home(release: int | None) -> Path | None:
-    """The host JDK for ``release`` via ``java_home -v <N>`` (5s timeout), or ``None``."""
-    if release is None:
-        return None
-    try:
-        out = subprocess.run(
-            [_JAVA_HOME_TOOL, "-v", str(release)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = out.stdout.strip()
-    if out.returncode != 0 or not found:
-        return None
-    path = Path(found)
-    return path if path.is_dir() else None
+def _system_ca_bundle() -> Path | None:
+    """The host's resolved system CA bundle (from the host profile), or ``None``."""
+    return host_profile().ca_bundle
 
 
 # Root-pom Java release properties, in precedence order.

@@ -17,8 +17,10 @@ from typing import Any
 import pytest
 
 from centaur.config import Settings
-from centaur.sandbox import _host, buildenv
+from centaur.sandbox import buildenv
+from centaur.sandbox import host as host_pkg
 from centaur.sandbox.buildenv import PackageIndexes
+from centaur.sandbox.host import host_profile
 
 # Test mirror URLs (operator-configured via [buildenv] -> PackageIndexes). With nothing configured,
 # resolve_shell_env sets NO index env (each tool uses its public default).
@@ -87,8 +89,14 @@ def test_buildenv_never_imports_the_runner_and_host_imports_no_sandbox_module() 
         imported = _imported_modules(module)
         assert "centaur.sandbox.runner" not in imported, module.name
         assert not any(m.startswith("centaur.sandbox.runner") for m in imported), module.name
-    host_imports = _imported_modules(Path(_host.__file__))
-    assert not any(m.startswith("centaur.sandbox") for m in host_imports)
+    for module in Path(host_pkg.__file__).parent.glob("*.py"):
+        imported = _imported_modules(module)
+        outside = [
+            m
+            for m in imported
+            if m.startswith("centaur.") and not m.startswith("centaur.sandbox.host")
+        ]
+        assert outside == [], module.name
 
 
 # ---------------------------------------------------------------------------------------
@@ -97,8 +105,11 @@ def test_buildenv_never_imports_the_runner_and_host_imports_no_sandbox_module() 
 
 
 def _host_prefix() -> list[tuple[str, str]]:
-    """The CA + DEVELOPER_DIR items this host contributes (empty where it has none)."""
-    return [*_host._ca_bundle_env().items(), *_host._developer_dir_env().items()]
+    """The CA bundle + host env items this host contributes (empty where it has none)."""
+    profile = host_profile()
+    ca = profile.ca_bundle
+    items = [("SSL_CERT_FILE", str(ca)), ("REQUESTS_CA_BUNDLE", str(ca))] if ca else []
+    return [*items, *profile.env.items()]
 
 
 def _truststore(deps: Path) -> Path:

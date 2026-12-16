@@ -19,6 +19,7 @@ src/centaur/
   workflows/            parent-side flows: plan, implement, verify, land, reflect
   agents/               pydantic-ai agents; each turn runs inside the sandbox
   sandbox/              the nono turn runner and the parent-side build env
+  sandbox/host/         host detection: OS and toolchain providers -> one HostProfile
   config.py             the config file, models, budgets and sandbox policy
   state.py, toollog.py  the two SQLite databases (state.db, toollog.db)
   workspace.py          git mirror, work sessions, commit, push and PR
@@ -44,6 +45,11 @@ tests/                  one test_<module>.py per module
 - **Parent and child.** Each agent turn runs in a nono sandbox (`sandbox/runner.py`). The child
   does no git, credential or database I/O. Data crosses only as scratch files named by
   `CENTAUR_TURN_*` env vars; to pass something new, add one rather than widening the sandbox.
+- **Host support.** Every OS- or package-manager-specific fact lives in `sandbox/host/`: one OS
+  provider and any number of toolchain providers merge into a `HostProfile` the runner and build
+  env read. No OS or package-manager conditionals anywhere else. Providers grant the narrowest real
+  paths, never all of `/proc`, `$HOME`, `/tmp` or a package manager's mutable data, and never
+  base a grant on anything an agent produced.
 - **Egress.** A turn reaches only its model provider and the allow-listed hosts. One
   `ResolvedSandboxPolicy` drives the runner caps, the agent's sandbox prompt and the turnlog; keep
   them in sync. There is no Docker in the sandbox.

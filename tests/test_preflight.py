@@ -69,6 +69,37 @@ async def test_all_ready_when_everything_resolves(tmp_path: Path) -> None:
     assert report["ready"] == all(c["status"] != "failed" for c in checks.values())
 
 
+async def test_host_check_names_the_os_and_toolchains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from centaur.sandbox.host import HostProfile
+
+    profile = HostProfile(os_name="debian", providers=("debian", "homebrew", "uv-python"))
+    monkeypatch.setattr(preflight, "host_profile", lambda: profile)
+    checks = (await _preflight(_settings(tmp_path)))["checks"]
+    assert isinstance(checks, dict)
+    assert checks["host"] == {
+        "status": "ready",
+        "detail": "debian (gnu userland); toolchains: homebrew, uv-python",
+    }
+
+
+async def test_host_check_warns_on_an_unrecognized_distro_but_stays_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from centaur.sandbox.host import HostProfile
+
+    profile = HostProfile(
+        os_name="linux", providers=("linux",), warnings=("unrecognized Linux distribution 'arch'",)
+    )
+    monkeypatch.setattr(preflight, "host_profile", lambda: profile)
+    checks = (await _preflight(_settings(tmp_path)))["checks"]
+    assert isinstance(checks, dict)
+    assert checks["host"]["status"] == "ready"
+    assert checks["host"]["detail"].startswith("WARNING: unrecognized Linux distribution 'arch'")
+    assert "toolchains: none" in checks["host"]["detail"]
+
+
 async def test_missing_config_is_not_ready_and_writes_no_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

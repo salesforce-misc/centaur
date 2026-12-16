@@ -1,7 +1,8 @@
-"""Unit tests for ``centaur.sandbox.buildenv.java``: JDK lookup, pom release, PKCS12 truststore.
+"""Unit tests for ``centaur.sandbox.buildenv.java``: pom release and the PKCS12 truststore.
 
 ``subprocess.run``/``shutil.which`` and the system CA bundle are patched on the ``java`` module
-(where they are looked up), so no real ``java_home``/``keytool`` runs.
+(where they are looked up), so no real ``keytool`` runs. Locating a JDK is a host-profile concern,
+tested with the host providers (``test_sandbox_host.py``).
 """
 
 from __future__ import annotations
@@ -14,54 +15,6 @@ from typing import Any
 import pytest
 
 from centaur.sandbox.buildenv import java
-
-# ---------------------------------------------------------------------------------------
-# _java_home
-# ---------------------------------------------------------------------------------------
-
-
-def test_java_home_returns_the_reported_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    jdk = tmp_path / "jdk-17.jdk" / "Contents" / "Home"
-    jdk.mkdir(parents=True)
-    calls: list[list[str]] = []
-
-    def _fake_run(cmd: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(list(cmd))
-        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=f"{jdk}\n", stderr="")
-
-    monkeypatch.setattr(java.subprocess, "run", _fake_run)
-    assert java._java_home(17) == jdk
-    assert calls and calls[0][0] == "/usr/libexec/java_home"
-    assert calls[0][1:] == ["-v", "17"]
-
-
-def test_java_home_none_for_no_release_or_failed_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _not_called(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
-        raise AssertionError("java_home must not run without a release")
-
-    monkeypatch.setattr(java.subprocess, "run", _not_called)
-    assert java._java_home(None) is None
-
-    def _fail(cmd: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args=cmd, returncode=1, stdout="", stderr="no JDK")
-
-    monkeypatch.setattr(java.subprocess, "run", _fail)
-    assert java._java_home(99) is None
-
-    def _timeout(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd="java_home", timeout=5)
-
-    monkeypatch.setattr(java.subprocess, "run", _timeout)
-    assert java._java_home(17) is None
-
-    def _oserror(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
-        raise OSError("no /usr/libexec/java_home")
-
-    monkeypatch.setattr(java.subprocess, "run", _oserror)
-    assert java._java_home(17) is None
-
 
 # ---------------------------------------------------------------------------------------
 # pom_java_release

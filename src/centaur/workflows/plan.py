@@ -55,6 +55,7 @@ from centaur.sandbox import (
     AgentTurnRunner,
     SandboxError,
 )
+from centaur.sandbox.host import host_profile
 
 _log = logging.getLogger(__name__)
 
@@ -705,7 +706,9 @@ def _record_turn(
         metrics=metrics,
         duration_ms=timer.elapsed_ms(),
         sandbox=lambda: (
-            toollog.sandbox_attributes(runner.policy, derived_hosts=settings.model_hosts)
+            toollog.sandbox_attributes(
+                runner.policy, derived_hosts=settings.model_hosts, host=host_profile()
+            )
             if runner is not None
             else None
         ),

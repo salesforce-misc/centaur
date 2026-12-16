@@ -4,6 +4,11 @@ Reads a job from ``$CENTAUR_TURN_INPUT`` describing paths to read/write (and an 
 connect), performs each probe, and writes the booleans to ``$CENTAUR_TURN_RESULT``. Lives inside the
 package (not tests/) so the sandboxed child can import it via the runner's PYTHONPATH.
 
+The ``smoke`` probe checks the host profile end to end: it imports the agent stack the real children
+import (a host whose system files the sandbox denies fails here, e.g. Python's ``mimetypes``
+reading ``/etc/mime.types``), then runs each listed shell command with the coder shell env the
+agents use and records its exit code and first output line.
+
 The ``connect`` probe models the parent-managed-service pattern: the parent (unsandboxed) holds a
 loopback listener (e.g. a docker-published Postgres on ``127.0.0.1:5432``), and the sandboxed child
 reaches it ONLY when its port is allow-listed via the sandbox policy's ``loopback_ports`` (otherwise
@@ -15,7 +20,9 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 from pathlib import Path
+from typing import Any
 
 
 def main() -> int:
@@ -50,6 +57,9 @@ def main() -> int:
         except OSError:
             out["deny_read_blocked"] = True
 
+    if "smoke" in job:
+        out["smoke"] = _smoke(job["smoke"], job.get("_shell_env") or {})
+
     if "connect" in job:
         # Try a TCP connect to a parent-held loopback listener. Success means the loopback_ports
         # grant punched through proxy_only for this port; failure (OSError) means it was blocked.
@@ -62,6 +72,32 @@ def main() -> int:
 
     Path(os.environ["CENTAUR_TURN_RESULT"]).write_text(json.dumps(out), encoding="utf-8")
     return 0
+
+
+def _smoke(spec: dict[str, Any], shell_env: dict[str, str]) -> dict[str, object]:
+    """Import the agent stack, then run each ``spec["commands"]`` entry from ``spec["cwd"]``."""
+    result: dict[str, object] = {}
+    try:
+        # The heaviest import every agent child does; it builds a MimeTypes() at import time.
+        from centaur.agents.implement.agent import _coder_shell_env
+
+        env = {**os.environ, **_coder_shell_env(shell_env)}
+        result["import"] = "ok"
+    except Exception as exc:  # noqa: BLE001 - reported to the parent, which asserts on it
+        result["import"] = f"{type(exc).__name__}: {exc}"
+        env = {**os.environ, **shell_env}
+    commands: dict[str, object] = {}
+    for name, argv in spec.get("commands", {}).items():
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, env=env, cwd=spec.get("cwd"), timeout=60
+            )
+            first = (proc.stdout or proc.stderr).strip().splitlines()[:1]
+            commands[name] = {"rc": proc.returncode, "out": first[0] if first else ""}
+        except Exception as exc:  # noqa: BLE001 - reported to the parent
+            commands[name] = {"rc": None, "out": f"{type(exc).__name__}: {exc}"}
+    result["commands"] = commands
+    return result
 
 
 if __name__ == "__main__":

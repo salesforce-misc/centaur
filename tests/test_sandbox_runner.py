@@ -36,15 +36,14 @@ def _turn(**kw: Any) -> AgentTurn:
 
 
 def test_runner_imports_shared_names_rather_than_defining_them() -> None:
-    from centaur.sandbox import _host
+    from centaur.sandbox import host
     from centaur.sandbox.buildenv import hostconfig, maven
 
     assert runner._PROXY_ROUTING_VARS is buildenv._PROXY_ROUTING_VARS
     assert runner.resolve_shell_env is buildenv.resolve_shell_env
     assert runner._stage_maven_settings is maven._stage_maven_settings
     assert runner._stage_host_configs is hostconfig._stage_host_configs
-    assert runner._system_ca_bundle is _host._system_ca_bundle
-    assert runner._developer_dir is _host._developer_dir
+    assert runner.host_profile is host.host_profile
     for name in ("_confined_env", "_child_env", "_turn_shell_env", "_build_capabilities"):
         assert callable(getattr(runner, name)), name
 
