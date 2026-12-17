@@ -53,7 +53,7 @@ from centaur.agents.reflect.types import (
     SkippedStage,
     StageEconomics,
 )
-from centaur.config import ModelTurn, Settings
+from centaur.config import IdentityProfile, ModelTurn, Settings
 from centaur.sandbox import AgentTurn, AgentTurnRunner
 from centaur.sandbox.host import host_profile
 
@@ -85,12 +85,27 @@ class GhClient(Protocol):
 
 
 class HostGh:
-    """The default :class:`GhClient`: the host's ``gh`` auth, run in the unsandboxed parent."""
+    """The default :class:`GhClient`: the host's ``gh`` auth, run in the unsandboxed parent.
+
+    Each call runs as the identity profile matching the PR URL's host and owner
+    (:func:`workspace.pr_url_identity`); ``revert_search`` reuses the identity of the PR last
+    viewed in that ``owner/repo``. With no profiles, gh uses the host's auth as is.
+    """
+
+    def __init__(self, identities: Mapping[str, IdentityProfile] | None = None) -> None:
+        self._identities: Mapping[str, IdentityProfile] = identities or {}
+        self._repo_identity: dict[str, workspace.Identity | None] = {}
+
+    def _identity(self, url: str) -> workspace.Identity | None:
+        identity = workspace.pr_url_identity(self._identities, url)
+        repo, _ = _repo_and_number(url, {})
+        self._repo_identity[repo.lower()] = identity
+        return identity
 
     def pr_view(self, url: str) -> dict[str, Any]:
         fields = "state,mergedAt,createdAt,commits,headRefOid,title,number"
-        data = json.loads(workspace._gh("pr", "view", url, "--json", fields))
-        return dict(data)
+        raw = workspace._gh("pr", "view", url, "--json", fields, identity=self._identity(url))
+        return dict(json.loads(raw))
 
     def revert_search(self, repo: str, number: int) -> list[dict[str, Any]]:
         # Only MERGED revert PRs count: a merely-opened revert PR hasn't undone anything. gh treats
@@ -105,11 +120,12 @@ class HostGh:
             f"Revert in:title #{number} is:merged",
             "--json",
             "number,title",
+            identity=self._repo_identity.get(repo.lower()),
         )
         return list(json.loads(raw or "[]"))
 
     def pr_diff(self, url: str) -> str:
-        return workspace._gh("pr", "diff", url)
+        return workspace._gh("pr", "diff", url, identity=self._identity(url))
 
 
 @dataclass
@@ -841,7 +857,7 @@ async def run_reflect(inputs: ReflectInputs, deps: ReflectDeps) -> ReflectReport
     """Reflect on one ``(task_id, repo)`` episode: the deterministic pass, then the judge."""
     settings = deps.settings
     repo_key = workspace.repo_name(inputs.target_repo)
-    gh: GhClient = deps.gh if deps.gh is not None else HostGh()
+    gh: GhClient = deps.gh if deps.gh is not None else HostGh(settings.identities)
     episode = await asyncio.to_thread(
         functools.partial(
             load_episode,

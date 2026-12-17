@@ -62,7 +62,9 @@ tests/                  one test_<module>.py per module
   the event history, and git is ground truth for artifacts. No fact lives in two places. Work-state
   is computed from the toollog (`manifest.project_for_task`); never store a stage.
 - **Git.** Only `land` pushes. `base_sha` is never advanced: no rebase or merge. The parent makes
-  every commit, and stray child commits are undone (`workspace.undo_stray_commits`). A session
+  every commit as the host operator, with no author override unless an identity profile sets
+  `user_name`, `user_email` or `signing_key`, and stray child commits are undone
+  (`workspace.undo_stray_commits`). A session
   `.git` is untrusted: parent git calls on a session go through `workspace._session_git`, after
   `scrub_session_git`. Never give the child the operator's gitconfig or gpg-agent.
 - **Plans** are typed `state.db` rows. The markdown is a view: never written to a file, never

@@ -237,6 +237,7 @@ async def _work_session(call: _Call, values: Mapping[Resource, object]) -> Async
     settings = call.settings
     locks_dir = settings.state_dir / "locks"
     base: str | None = None
+    identity = await asyncio.to_thread(_session_identity, call, manifest)
     if call.pr_aware and call.pr_url:
         # Only the base is recovered from the PR: the branch is deterministic (the task id).
         ref = await asyncio.to_thread(
@@ -245,6 +246,7 @@ async def _work_session(call: _Call, values: Mapping[Resource, object]) -> Async
             call.pr_url,
             repos_dir=settings.repos_dir,
             locks_dir=locks_dir,
+            identity=identity,
         )
         base = ref.base_branch
     elif call.pin_base:
@@ -259,7 +261,20 @@ async def _work_session(call: _Call, values: Mapping[Resource, object]) -> Async
         locks_dir=locks_dir,
         state_db=settings.state_db,
         base=base,
+        identity=identity,
     )
+
+
+def _session_identity(call: _Call, manifest: state.Manifest) -> workspace.Identity | None:
+    """The task's one identity profile: from the PR URL for verify-by-PR on a task with no stored
+    manifest, else from the manifest's ``target_repo``."""
+    profiles = call.settings.identities
+    if not profiles:
+        return None
+    stored = state.get_manifest(call.settings.state_db, manifest.task_id)
+    if call.pr_aware and call.pr_url and stored is None:
+        return workspace.pr_url_identity(profiles, call.pr_url)
+    return workspace.resolve_identity(profiles, manifest.target_repo)
 
 
 _SPECS: dict[Resource, _Spec] = {

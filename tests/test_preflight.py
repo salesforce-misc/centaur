@@ -720,3 +720,77 @@ async def test_sentinel_max_tokens_exceeds_the_anthropic_thinking_budget(
         assert req["max_tokens"] > ANTHROPIC_THINKING_BUDGET_MAP["max"]
         assert req.get("timeout"), req
     assert _pairs(probes)[0][0] == model_id
+
+
+# --- identities -----------------------------------------------------------------------------------
+
+
+def _identity_settings(tmp_path: Path, profiles: dict[str, dict[str, str]]) -> Settings:
+    from centaur.config import IdentityProfile
+
+    settings = _settings(tmp_path)
+    settings.server.identities = {k: IdentityProfile(**v) for k, v in profiles.items()}
+    return settings
+
+
+async def _identities_check(settings: Settings) -> dict[str, str]:
+    checks = (await _preflight(settings))["checks"]
+    assert isinstance(checks, dict)
+    result = checks["identities"]
+    assert isinstance(result, dict)
+    return result
+
+
+async def test_identities_check_is_skipped_without_profiles(tmp_path: Path) -> None:
+    result = await _identities_check(_settings(tmp_path))
+    assert result["status"] == "skipped"
+
+
+async def test_identities_check_lists_profiles_and_fields_without_the_token(
+    tmp_path: Path,
+) -> None:
+    key_file = tmp_path / "id_ed25519_public"
+    key_file.write_text("not a real key\n")
+    settings = _identity_settings(
+        tmp_path,
+        {
+            "github.com/salesforce-misc": {
+                "gh_token_command": "printf 'tok-SECRET-123\\n'",
+                "ssh_key": str(key_file),
+                "user_email": "someone@example.com",
+            },
+            "github.com": {"user_name": "Some One"},
+        },
+    )
+    result = await _identities_check(settings)
+    assert result["status"] == "ready"
+    detail = result["detail"]
+    assert "github.com/salesforce-misc" in detail and "github.com:" in detail
+    for field in ("gh_token_command", "ssh_key", "user_email", "user_name"):
+        assert field in detail
+    assert "token ok" in detail
+    assert "ssh_key exists" in detail
+    assert "tok-SECRET-123" not in detail
+    assert str(key_file) not in detail
+
+
+async def test_identities_check_fails_on_a_failing_token_command_naming_the_profile(
+    tmp_path: Path,
+) -> None:
+    settings = _identity_settings(
+        tmp_path,
+        {"github.com/acme": {"gh_token_command": "echo LEAKED-OUT; echo LEAKED-ERR >&2; exit 4"}},
+    )
+    result = await _identities_check(settings)
+    assert result["status"] == "failed"
+    assert "github.com/acme" in result["detail"]
+    assert "LEAKED" not in result["detail"]
+
+
+async def test_identities_check_fails_when_the_ssh_key_is_missing(tmp_path: Path) -> None:
+    missing = tmp_path / "no-such-key"
+    settings = _identity_settings(tmp_path, {"github.com/acme": {"ssh_key": str(missing)}})
+    result = await _identities_check(settings)
+    assert result["status"] == "failed"
+    assert "ssh_key missing" in result["detail"]
+    assert str(missing) not in result["detail"]
