@@ -348,7 +348,9 @@ def requires(
 
     ``task_id_arg`` names the parameter carrying the task id (``"task_id"`` by default) — each
     resolver keys off it. ``pr_url_arg`` names a PR-url parameter (verify): the manifest is then
-    resolved PR-aware and the work session opened on the PR's base. ``pin_base`` opens the work
+    resolved PR-aware and the work session opened on the PR's base; a non-empty PR url is checked
+    with :func:`workspace.validate_pr_url` (``ValueError``) before any resource resolves.
+    ``pin_base`` opens the work
     session on the manifest's ``target_branch`` (implement). Settings come from the wrapped tool's
     module ``load_settings`` (so a test that monkeypatches it steers the resolvers too). A
     settings-load failure (e.g. :class:`~centaur.config.MissingConfigError`) propagates and the
@@ -368,10 +370,14 @@ def requires(
             except TypeError as exc:  # pragma: no cover - MCP binds by the public schema
                 _log.debug("requires: could not bind arguments: %s", exc)
                 arguments = {}
+            pr_url = str(arguments.get(pr_url_arg) or "").strip() if pr_url_arg else ""
+            if pr_url:
+                # Before any resolver, so a malformed PR url never reaches gh or git.
+                pr_url = workspace.validate_pr_url(pr_url)
             call = _Call(
                 settings=settings,
                 task_id=str(arguments.get(task_id_arg) or ""),
-                pr_url=str(arguments.get(pr_url_arg) or "").strip() if pr_url_arg else "",
+                pr_url=pr_url,
                 pr_aware=pr_url_arg is not None,
                 pin_base=pin_base,
             )

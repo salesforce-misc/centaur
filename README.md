@@ -131,6 +131,8 @@ The manifest mutation tools report what the call did in a `state` field: `centau
 | `centaur_land(task_id)` | The only pusher: pushes the branch, opens or updates the PR (fork-aware). |
 | `centaur_reflect(task_id, target_repo, fast=False)` | Read-only review of an episode: cost, lineage, PR outcome. `fast=False` adds an LLM judge. |
 
+`target_repo` and a `pr_base_repo` override must be `ssh://[user@]host[:port]/path`, `user@host:path` (the host may be an SSH config alias), `https://host[:port]/path`, `file:///abs/path` or an absolute local path, with no part starting with `-`. Credentials in a URL are refused; use a credential helper or SSH. `target_branch` must be a valid branch name (`git check-ref-format --branch`) that does not start with `-`, and `pr_url` must be `https://<host>/<owner>/<repo>/pull/<number>`. git talks to remotes only over ssh, https and file.
+
 ## Supported toolchains
 
 If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config and keeps a shared dependency cache across runs.

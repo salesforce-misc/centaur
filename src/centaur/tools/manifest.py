@@ -43,9 +43,16 @@ from centaur.tools._trace import trace
 
 
 def _create_attributes(_settings: Settings, args: dict[str, Any]) -> dict[str, object]:
-    """manifest_create's row attributes: repo_key derived from target_repo, plus the AC count."""
-    target_repo = str(args.get("target_repo") or "").strip()
-    attrs: dict[str, object] = {"target_repo": target_repo or None}
+    """manifest_create's row attributes: repo_key derived from target_repo, plus the AC count.
+
+    ``target_repo`` and ``repo_key`` are recorded only for a value :func:`workspace.validate_remote`
+    accepts, so a rejected one (which may carry a credential) never reaches the toollog.
+    """
+    try:
+        target_repo: str | None = workspace.validate_remote(str(args.get("target_repo") or ""))
+    except ValueError:
+        target_repo = None
+    attrs: dict[str, object] = {"target_repo": target_repo}
     if target_repo:
         attrs["repo_key"] = workspace.repo_name(target_repo)
     try:
@@ -65,7 +72,14 @@ async def centaur_manifest_create(
     ],
     target_repo: Annotated[
         str,
-        Field(description="SSH git URL of the one repo this task targets. Required."),
+        Field(
+            description=(
+                "Git clone URL of the one repo this task targets. Required. One of "
+                "ssh://[user@]host[:port]/path, user@host:path (the host may be an SSH config "
+                "alias), https://host[:port]/path (no credentials in the URL), file:///abs/path, "
+                "or an absolute local path. No part may start with '-'."
+            )
+        ),
     ],
     target_branch: Annotated[
         str,
@@ -73,7 +87,8 @@ async def centaur_manifest_create(
             default="",
             description=(
                 "Base branch the PR targets. Optional; resolved to the repo's default branch by "
-                "the first implement/verify/land when omitted. Pinned for the task's life."
+                "the first implement/verify/land when omitted. Pinned for the task's life. Must "
+                "be a valid branch name (git check-ref-format --branch) not starting with '-'."
             ),
         ),
     ] = "",
@@ -85,8 +100,8 @@ async def centaur_manifest_create(
                 "Optional override of where land opens the PR (land always pushes the branch to "
                 "target_repo). Empty: land infers it via gh — a fork's PR goes to its parent with "
                 "a <fork-owner>:<branch> head, otherwise within target_repo (an existing override "
-                "is kept). A git clone URL forces that base repo (fork-of-fork / wrong parent); "
-                "'origin' keeps the PR on target_repo."
+                "is kept). A git clone URL, in any form target_repo accepts, forces that base "
+                "repo (fork-of-fork / wrong parent); 'origin' keeps the PR on target_repo."
             ),
         ),
     ] = "",
@@ -117,7 +132,9 @@ async def centaur_manifest_create(
 
     Returns ``state="new"`` when this call made the manifest and ``state="revised"`` when it
     reattached to an existing one. An abandoned task is refused before any write (use a new task
-    id).
+    id). ``target_repo``, a non-empty ``target_branch`` and a ``pr_base_repo`` other than
+    ``'origin'`` are validated (:func:`workspace.validate_remote`,
+    :func:`workspace.validate_branch`) before any write, raising ``ValueError`` naming the field.
 
     No git, no mirror sync, no worktree (those stay lazy in ``open_work_session``), so ``base_sha``
     stays empty until the first run creates a tree, and ``target_branch`` is never re-pinned. The
@@ -128,11 +145,14 @@ async def centaur_manifest_create(
     """
     settings = load_settings()
     task_id = plans.validate_task_id(task_id)
-    if not target_repo.strip():
-        raise ValueError("target_repo is required")
-    row, existed = _upsert_manifest(
-        settings, task_id, target_repo.strip(), target_branch.strip(), pr_base_repo.strip()
-    )
+    target_repo = workspace.validate_remote(target_repo, field="target_repo")
+    target_branch = target_branch.strip()
+    if target_branch:
+        workspace.validate_branch(target_branch)
+    pr_base_repo = pr_base_repo.strip()
+    if pr_base_repo and pr_base_repo != workspace.PR_BASE_ORIGIN:
+        workspace.validate_remote(pr_base_repo, field="pr_base_repo")
+    row, existed = _upsert_manifest(settings, task_id, target_repo, target_branch, pr_base_repo)
     req = _upsert_requirements(settings, task_id, description, acceptance_criteria or [])
     return {
         **_manifest_payload(row),

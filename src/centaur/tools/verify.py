@@ -78,7 +78,8 @@ async def centaur_verify(
             default="",
             description=(
                 "Verify a specific PR: resolve its head/base branches and reconstruct the session "
-                "from the PR head. Use this to 'just verify a PR' without a local session."
+                "from the PR head. Use this to 'just verify a PR' without a local session. Must "
+                "be https://<host>/<owner>/<repo>/pull/<number>."
             ),
         ),
     ] = "",
@@ -86,7 +87,9 @@ async def centaur_verify(
     """Run the repo's checks against the work session and judge it against a rubric.
 
     ``@requires(WORK_SESSION, pr_url_arg="pr_url")`` resolves and injects the work session, INSIDE
-    the toollog scope: the manifest (the task's, refused if abandoned; with no manifest a ``pr_url``
+    the toollog scope: a non-empty ``pr_url`` must be
+    ``https://<host>/<owner>/<repo>/pull/<number>`` (checked before any gh or git call), then the
+    manifest (the task's, refused if abandoned; with no manifest a ``pr_url``
     is required and the repo derived from it), then the task's session lock (held for the whole
     run; a busy lock fails fast), then the checkout, opened on the PR's base branch when a
     ``pr_url`` is given (verify-by-PR reconstructs the session), else with no base. ``@trace``

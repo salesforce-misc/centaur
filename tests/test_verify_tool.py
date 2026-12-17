@@ -172,3 +172,42 @@ async def test_verify_busy_lock_records_an_error_row_and_opens_nothing(
     rows = _rows(settings)
     assert len(rows) == 1 and rows[0]["status"] == "error"
     assert rows[0]["manifest_id"] == "task-1"
+
+
+BAD_PR_URLS = [
+    "--repo=x",
+    "http://github.com/acme/foo/pull/7",
+    "https://github.com/-acme/foo/pull/7",
+    "https://github.com/acme/-foo/pull/7",
+    "https://u:t@github.com/acme/foo/pull/7",
+    "https://github.com/acme/foo/pull/x",
+    "https://github.com/acme/foo/pull/7/files",
+]
+
+
+@pytest.mark.parametrize("with_manifest", [True, False])
+@pytest.mark.parametrize("pr_url", BAD_PR_URLS)
+async def test_verify_rejects_a_malformed_pr_url_before_any_gh_or_git(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_refs: list[tuple[str, str]],
+    flow: list[tuple[Any, workspace.WorkSession]],
+    monkeypatch: pytest.MonkeyPatch,
+    pr_url: str,
+    with_manifest: bool,
+) -> None:
+    import subprocess
+
+    def no_run(cmd: list[str], *_a: Any, **_kw: Any) -> Any:
+        raise AssertionError(f"no subprocess may run for a malformed pr_url: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", no_run)
+    if with_manifest:
+        _seed(settings)
+    with pytest.raises(ValueError, match="pr_url"):
+        await verify_tool.centaur_verify(task_id="task-1", pr_url=pr_url)
+    assert pr_refs == []
+    assert fake_open.calls == []
+    assert flow == []
+    rows = _rows(settings)
+    assert len(rows) == 1 and rows[0]["status"] == "error"
