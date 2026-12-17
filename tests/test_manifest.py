@@ -265,6 +265,116 @@ async def test_manifest_create_rejects_bad_task_id(
         await manifest_tool.centaur_manifest_create(task_id="has space", target_repo=TARGET)
 
 
+def _spy_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record every subprocess argv (still running it); validation may only run check-ref-format."""
+    import subprocess
+
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(cmd: list[str], *a: Any, **kw: Any) -> Any:
+        calls.append(list(cmd))
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    return calls
+
+
+def _network_calls(calls: list[list[str]]) -> list[list[str]]:
+    return [c for c in calls if "check-ref-format" not in c]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("target_repo", "--upload-pack=/tmp/x"),
+        ("target_repo", "ext::sh -c x"),
+        ("target_repo", "http://github.com/acme/foo"),
+        ("target_repo", "git@-github.com:acme/foo.git"),
+        ("target_repo", "https://user:tok@github.com/acme/foo"),
+        ("pr_base_repo", "--upload-pack=/tmp/x"),
+        ("pr_base_repo", "ssh://-oProxyCommand=x@host/o/r"),
+        ("pr_base_repo", "git://github.com/upstream-org/foo"),
+        ("target_branch", "--upload-pack=/tmp/x"),
+        ("target_branch", "-x"),
+        ("target_branch", "a b"),
+        ("target_branch", "foo..bar"),
+        ("target_branch", "@{-1}"),
+    ],
+)
+async def test_manifest_create_rejects_unsafe_inputs_before_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    calls = _spy_subprocess(monkeypatch)
+    kwargs: dict[str, Any] = {"target_repo": TARGET, field: value}
+    with pytest.raises(ValueError, match=field):
+        await manifest_tool.centaur_manifest_create(
+            task_id="task-1", acceptance_criteria=["a"], **kwargs
+        )
+    assert state.get_manifest(settings.state_db, "task-1") is None
+    assert state.get_requirements(settings.state_db, "task-1") is None
+    assert _network_calls(calls) == []
+
+
+@pytest.mark.parametrize(
+    ("target_repo", "target_branch", "pr_base_repo"),
+    [
+        (TARGET, "", "origin"),
+        (TARGET, "main", ""),
+        (TARGET, "release/2.0", "git@github.com:upstream-org/foo.git"),
+        ("git@github-public:salesforce-misc/centaur.git", "", ""),
+        ("ssh://git@github.com:22/acme/foo.git", "", "https://github.com/upstream-org/foo"),
+        ("https://github.com/acme/foo.git", "main", "ssh://git@github.com/upstream-org/foo"),
+        ("/srv/git/foo", "", "file:///srv/git/upstream"),
+    ],
+)
+async def test_manifest_create_accepts_and_stores_valid_forms_unchanged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_repo: str,
+    target_branch: str,
+    pr_base_repo: str,
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    calls = _spy_subprocess(monkeypatch)
+    payload = await manifest_tool.centaur_manifest_create(
+        task_id="task-1",
+        target_repo=f" {target_repo} ",
+        target_branch=target_branch,
+        pr_base_repo=pr_base_repo,
+    )
+    assert payload["target_repo"] == target_repo
+    row = state.get_manifest(settings.state_db, "task-1")
+    assert row is not None
+    assert row.target_repo == target_repo
+    assert row.target_branch == target_branch
+    assert row.pr_base_repo == pr_base_repo
+    assert _network_calls(calls) == []
+
+
+async def test_manifest_create_rejected_credential_url_leaves_no_token_in_the_toollog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from _toollog_read import recent_tools
+
+    token = "ghp_s3cr3tT0kenValue"
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    with pytest.raises(ValueError, match="target_repo") as excinfo:
+        await manifest_tool.centaur_manifest_create(
+            task_id="task-1", target_repo=f"https://user:{token}@github.com/acme/foo"
+        )
+    assert token not in str(excinfo.value)
+    rows = [r for r in recent_tools(settings.toollog_db) if r["tool"] == "centaur_manifest_create"]
+    assert len(rows) == 1
+    assert rows[0]["status"] == "error"
+    assert token not in repr(rows[0])
+    assert state.get_manifest(settings.state_db, "task-1") is None
+
+
 async def test_manifest_get_returns_row_and_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

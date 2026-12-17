@@ -43,6 +43,12 @@ the mirror with an explicit ``--head`` (:func:`open_pull_request`) — against a
 cross-fork ``<owner>:<branch>`` head when :func:`resolve_pr_target` infers (or the manifest's
 ``pr_base_repo`` override names) one, else within ``origin``.
 Every ``gh`` call goes through :func:`_gh` with :func:`_gh_env` (``GH_CONFIG_DIR`` pinned).
+
+**Remotes, branches and PR URLs are untrusted input.** :func:`validate_remote`,
+:func:`validate_branch` and :func:`validate_pr_url` check them at the tool boundary and again at
+every git sink, which passes them after ``--`` or as full refspecs so git never parses one as an
+option; every git call that talks to a remote (:func:`_remote_git`) is limited to the ssh, https
+and file transports.
 """
 
 from __future__ import annotations
@@ -124,21 +130,130 @@ def _canonical_remote(remote: str) -> str:
     return without_user.replace(":", "/")
 
 
+_REMOTE_FORMS = (
+    "ssh://[user@]host[:port]/path, user@host:path (host may be an SSH config alias), "
+    "https://host[:port]/path (no credentials), file:///abs/path, or an absolute local path"
+)
+# A host, owner or repo name: never starting with '-', so git and gh cannot read it as an option.
+_NAME_PART = r"[A-Za-z0-9._][A-Za-z0-9._-]*"
+_HOST = re.compile(_NAME_PART)
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+_TRANSPORT = re.compile(r"^[A-Za-z0-9+.-]+::")
+_SCP = re.compile(r"^([^@/:\s]+)@([^@/:\s]+):(.+)$")
+_PR_URL = re.compile(rf"^https://({_NAME_PART})/({_NAME_PART})/({_NAME_PART})/pull/([0-9]+)/?$")
+
+
+def _has_unsafe_char(value: str) -> bool:
+    """Whether ``value`` holds any whitespace or control character."""
+    return any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def validate_remote(value: str, *, field: str = "remote") -> str:
+    """Return the stripped ``value`` if it is a git remote centaur accepts; else ``ValueError``.
+
+    Accepted: ``ssh://[user@]host[:port]/path``, scp-style ``user@host:path`` (the host may be an
+    SSH config alias), ``https://host[:port]/path`` with no userinfo, ``file:///abs/path`` and an
+    absolute local path. Rejected: an empty value, whitespace or control characters, a leading
+    ``-`` in the value, user, host or any path segment (so git cannot parse it as an option), a
+    ``<transport>::`` remote helper, any other scheme, and userinfo carrying a credential. The error
+    names ``field`` and the rule broken but never echoes the value, so no token leaks into a log.
+    """
+    value = value.strip()
+
+    def reject(reason: str) -> ValueError:
+        return ValueError(f"{field} {reason}; expected {_REMOTE_FORMS}")
+
+    if not value:
+        raise ValueError(f"{field} is required")
+    if _has_unsafe_char(value):
+        raise reject("must not contain whitespace or control characters")
+    if value.startswith("-"):
+        raise reject("must not start with '-'")
+    if _TRANSPORT.match(value):
+        raise reject("must not use a '<transport>::' remote helper")
+    scheme = _SCHEME.match(value)
+    scp = _SCP.match(value)
+    if scheme:
+        name = scheme.group(1).lower()
+        rest = value[scheme.end() :]
+        if name == "file":
+            if not rest.startswith("/"):
+                raise reject("must name an absolute path after file://")
+            path = rest
+        elif name in ("ssh", "https"):
+            authority, slash, path = rest.partition("/")
+            userinfo, at, hostport = authority.rpartition("@")
+            if at and (name == "https" or ":" in userinfo):
+                raise reject("must not carry credentials (use a credential helper or SSH)")
+            if at and (not userinfo or userinfo.startswith("-")):
+                raise reject("has an invalid user")
+            host, colon, port = hostport.partition(":")
+            if not _HOST.fullmatch(host):
+                raise reject("has an invalid host")
+            if colon and not (port.isascii() and port.isdigit()):
+                raise reject("has an invalid port")
+            if not slash or not path.strip("/"):
+                raise reject("must name a repository path")
+        else:
+            raise reject("uses an unsupported scheme")
+    elif scp:
+        user, host, path = scp.groups()
+        if user.startswith("-") or not _HOST.fullmatch(host):
+            raise reject("has an invalid user or host")
+    elif value.startswith("/"):
+        path = value
+    else:
+        raise reject("is not a supported remote form")
+    if any(segment.startswith("-") for segment in path.split("/")):
+        raise reject("must not have a path segment starting with '-'")
+    return value
+
+
+def validate_branch(value: str, *, field: str = "target_branch") -> str:
+    """Return the stripped ``value`` if it is a safe branch name; else ``ValueError``.
+
+    The error names ``field``. A leading ``-``, whitespace and control characters are refused
+    before any subprocess runs; then ``git check-ref-format --branch`` must accept the name
+    unchanged (so an ``@{-N}`` shorthand, which it expands, is refused too).
+    """
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{field} is required")
+    if _has_unsafe_char(value):
+        raise ValueError(f"{field} must not contain whitespace or control characters")
+    if value.startswith("-"):
+        raise ValueError(f"{field} must not start with '-'")
+    invalid = ValueError(f"{field} is not a valid branch name (git check-ref-format --branch)")
+    try:
+        normalized = _git("check-ref-format", "--branch", value)
+    except GitError:
+        raise invalid from None
+    if normalized != value:
+        raise invalid
+    return value
+
+
+def validate_pr_url(value: str) -> str:
+    """Return the stripped ``value`` if it is ``https://<host>/<owner>/<repo>/pull/<number>``.
+
+    Host, owner and repo must not start with ``-``; a port, userinfo or trailing path is refused.
+    Raises ``ValueError`` naming ``pr_url`` (never echoing the value).
+    """
+    value = value.strip()
+    if not _PR_URL.fullmatch(value):
+        raise ValueError("pr_url must be https://<host>/<owner>/<repo>/pull/<number>")
+    return value
+
+
 def remote_from_pr_url(pr_url: str) -> str:
-    """Derive the git+ssh clone URL from a GitHub PR URL (``.../owner/repo/pull/N`` -> scp form).
+    """Derive the scp-style SSH clone URL from a PR URL (``.../owner/repo/pull/N``).
 
     Used by verify-by-PR when the task has no manifest yet: the PR URL is the only repo signal.
-    Raises :class:`GitError` on a URL that is not a recognisable ``.../owner/repo/pull/N``.
+    Raises ``ValueError`` on a URL :func:`validate_pr_url` rejects.
     """
-    without_scheme = re.sub(r"^[a-z]+://", "", pr_url.strip()).rstrip("/")
-    parts = [segment for segment in without_scheme.split("/") if segment]
-    # host, owner, repo, "pull", N
-    if len(parts) < 5 or "pull" not in parts:
-        raise GitError(f"not a recognisable PR url (expected .../owner/repo/pull/N): {pr_url!r}")
-    pull = parts.index("pull")
-    if pull < 3:
-        raise GitError(f"not a recognisable PR url (expected .../owner/repo/pull/N): {pr_url!r}")
-    host, owner, repo = parts[0], parts[pull - 2], parts[pull - 1]
+    match = _PR_URL.fullmatch(validate_pr_url(pr_url))
+    assert match is not None
+    host, owner, repo, _ = match.groups()
     return f"git@{host}:{owner}/{repo}.git"
 
 
@@ -214,6 +329,26 @@ def _scrubbed_git_env() -> dict[str, str]:
         if key not in _UNSAFE_GIT_ENV
         and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
     }
+
+
+# Prepended to every network-facing git call against a remote (clone, fetch, ls-remote, the mirror
+# push): only ssh, https and file (which covers plain local paths) are allowed, whatever the host
+# config or a url rewrite says, so no ``ext::`` or other transport helper can run.
+_REMOTE_GIT_FLAGS = (
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.ssh.allow=always",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "protocol.file.allow=always",
+)
+
+
+def _remote_git(*args: str, cwd: Path | None = None) -> str:
+    """Run a git command that talks to a remote, over the ssh, https or file transport only."""
+    return _git(*_REMOTE_GIT_FLAGS, *args, cwd=cwd)
 
 
 def _session_git(*args: str, cwd: Path | None = None) -> str:
@@ -481,8 +616,9 @@ def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
       a fork targets its immediate parent (same host as ``target_repo``), and ``isInOrganization``
       marks an org-owned fork.
 
-    A non-fork, an unparseable URL, or any ``gh`` failure / unexpected output falls back to the
-    within-origin :class:`PrTarget`, so fork detection can never fail land.
+    A non-fork, an unparseable URL, an override :func:`validate_remote` rejects, or any ``gh``
+    failure / unexpected output falls back to the within-origin :class:`PrTarget`, so fork
+    detection can never fail land.
     """
     override = override.strip()
     if override == PR_BASE_ORIGIN:
@@ -490,6 +626,7 @@ def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
     try:
         host, owner, _ = _repo_parts(target_repo)
         if override:
+            override = validate_remote(override, field="pr_base_repo")
             if repo_name(override) == repo_name(target_repo):
                 return PrTarget()
             return PrTarget(
@@ -595,19 +732,34 @@ def _default_branch(mirror: Path) -> str:
 
 
 def remote_branch_exists(mirror: Path, branch: str) -> bool:
-    """Whether ``branch`` exists on the mirror's ``origin`` remote (queried authoritatively)."""
-    return bool(_git("ls-remote", "--heads", "origin", branch, cwd=mirror).strip())
+    """Whether ``branch`` exists on the mirror's ``origin`` remote (queried authoritatively).
+
+    ``branch`` is checked with :func:`validate_branch` (``ValueError``) and queried as the full
+    ``refs/heads/<branch>`` ref, so it is matched exactly and never parsed as a git option.
+    """
+    branch = validate_branch(branch, field="branch")
+    return bool(
+        _remote_git("ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=mirror).strip()
+    )
+
+
+def _fetch_branch(mirror: Path, branch: str) -> None:
+    """Fetch ``origin/<branch>`` into the mirror with a full refspec (never parsed as an option)."""
+    _remote_git("fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=mirror)
 
 
 def remote_default_branch(remote: str) -> str:
     """Resolve a remote's default branch with ``git ls-remote --symref`` — no clone.
 
     Reads the remote ``HEAD`` symref authoritatively in one network call
-    (``ref: refs/heads/<name>``), falling back to ``main`` if the remote reports no symref. Used
-    to resolve the target branch (plan identity + PR base) before any checkout exists.
+    (``ref: refs/heads/<name>``), falling back to ``main`` if the remote reports no symref or the
+    call fails. Used to resolve the target branch (plan identity + PR base) before any checkout
+    exists. ``remote`` is checked with :func:`validate_remote` first: an invalid one raises
+    ``ValueError`` rather than falling back.
     """
+    remote = validate_remote(remote)
     try:
-        output = _git("ls-remote", "--symref", remote, "HEAD")
+        output = _remote_git("ls-remote", "--symref", "--", remote, "HEAD")
     except GitError:
         return "main"
     for line in output.splitlines():
@@ -623,20 +775,20 @@ def context_remote(ref: str) -> str:
     """The git remote for a ``context_repos`` entry: a full clone URL, or a ``host/org/repo`` ref.
 
     A clone URL (anything with ``://``, an scp-style ``user@host:path``, or an absolute local path)
-    passes through unchanged. A bare ``host/org/repo`` reference (optionally ending ``.git``) maps
-    to ``git@host:org/repo.git`` (SSH, as manifests store ``target_repo``). Anything else raises
-    :class:`ValueError`.
+    passes through :func:`validate_remote`. A bare ``host/org/repo`` reference (optionally ending
+    ``.git``) maps to ``git@host:org/repo.git`` (SSH, as manifests store ``target_repo``), which is
+    validated too. Anything else raises :class:`ValueError`.
     """
     ref = ref.strip()
-    if "://" in ref or ref.startswith("/") or re.fullmatch(r"[^\s/@:]+@[^\s/:]+:\S+", ref):
-        return ref
+    if "://" in ref or "::" in ref or ref.startswith(("/", "-")) or _SCP.match(ref):
+        return validate_remote(ref, field="context repo")
     parts = ref.removesuffix(".git").split("/")
     if len(parts) < 3 or not all(parts) or "." not in parts[0] or any(" " in p for p in parts):
         raise ValueError(
             f"context repo {ref!r} is neither a clone URL nor a host/org/repo reference"
         )
     host, path = parts[0], "/".join(parts[1:])
-    return f"git@{host}:{path}.git"
+    return validate_remote(f"git@{host}:{path}.git", field="context repo")
 
 
 def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | None = None) -> Path:
@@ -646,8 +798,16 @@ def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | No
     exist on the remote (raising :class:`GitError` if not) and fetched too, so a worktree can be
     branched off it.
 
+    ``remote`` and ``base`` are checked first (:func:`validate_remote`, :func:`validate_branch`;
+    ``ValueError`` before any git runs), so a stored manifest row cannot inject a git option; the
+    remote is passed after ``--`` and branches as full refspecs. Every call that talks to the remote
+    is restricted to the ssh, https and file transports.
+
     The whole clone-or-update runs under a per-repo ``flock`` so parallel callers don't collide.
     """
+    remote = validate_remote(remote)
+    if base:
+        base = validate_branch(base, field="base")
     name = repo_name(remote)
     mirror = repos_dir / name
     with _repo_lock(locks_dir, name):
@@ -663,16 +823,16 @@ def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | No
                     f"mirror {name!r} already exists for a different remote ({existing!r}); "
                     f"refusing to reuse it for {remote!r}"
                 )
-            _git("fetch", "--prune", "origin", cwd=mirror)
+            _remote_git("fetch", "--prune", "origin", cwd=mirror)
         else:
             repos_dir.mkdir(parents=True, exist_ok=True)
-            _git("clone", remote, str(mirror))
+            _remote_git("clone", "--", remote, str(mirror))
         branch = _default_branch(mirror)
-        _git("fetch", "origin", branch, cwd=mirror)
+        _fetch_branch(mirror, branch)
         if base and base != branch:
             if not remote_branch_exists(mirror, base):
                 raise GitError(f"branch {base!r} does not exist on {remote}")
-            _git("fetch", "origin", base, cwd=mirror)
+            _fetch_branch(mirror, base)
     return mirror
 
 
@@ -834,7 +994,7 @@ def open_work_session(
     with _repo_lock(locks_dir, name):
         path.parent.mkdir(parents=True, exist_ok=True)
         if reconstruct:
-            _git("fetch", "origin", branch, cwd=mirror)
+            _fetch_branch(mirror, branch)
             source_ref = branch
         else:
             source_ref = target_branch
@@ -1011,7 +1171,7 @@ def push_session_branch(worktree: Worktree, *, locks_dir: Path | None = None) ->
             f"+refs/heads/{branch}:{private}",
         )
         try:
-            _git("push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror)
+            _remote_git("push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror)
         finally:
             with contextlib.suppress(GitError):
                 _git("update-ref", "-d", private, cwd=mirror)
@@ -1145,9 +1305,13 @@ class PullRequestRef:
 def pull_request_ref(
     remote: str, pr_url: str, *, repos_dir: Path, locks_dir: Path
 ) -> PullRequestRef:
-    """Resolve a PR's number + head/base branches via ``gh`` (run inside the repo's mirror)."""
+    """Resolve a PR's number + head/base branches via ``gh`` (run inside the repo's mirror).
+
+    ``pr_url`` is checked with :func:`validate_pr_url` (``ValueError``) before any git or gh call.
+    """
     import json as _json
 
+    pr_url = validate_pr_url(pr_url)
     mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir)
     raw = _gh("pr", "view", pr_url, "--json", "number,headRefName,baseRefName", cwd=mirror)
     data = _json.loads(raw)

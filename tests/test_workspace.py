@@ -1121,3 +1121,456 @@ def test_undo_stray_commits_leaves_a_child_switched_branch_alone(
 
     assert workspace.undo_stray_commits(wt, head) == 0
     assert workspace.session_head_sha(wt) != head
+
+
+# --- input validation: remotes, branches, PR urls -------------------------------------------------
+
+SECRET = "s3cr3t-TOKEN-value"
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "ssh://git@host.example.com/o/r.git",
+        "ssh://host.example.com:2222/o/r",
+        "https://host.example.com/o/r.git",
+        "https://host.example.com:8443/o/r",
+        "git@github.com:o/r.git",
+        "git@github-public:salesforce-misc/centaur.git",
+        "file:///srv/git/r",
+        "/srv/git/r",
+    ],
+)
+def test_validate_remote_accepts_the_supported_forms(remote: str) -> None:
+    assert workspace.validate_remote(remote) == remote
+    assert workspace.validate_remote(f"  {remote}  ") == remote
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "",
+        "   ",
+        "--upload-pack=x",
+        "-x",
+        "git@-host:o/r",
+        "git@host:-o/r",
+        "-git@host:o/r",
+        "ssh://-oProxyCommand=x@host/o/r",
+        "ssh://git@-host/o/r",
+        "ssh://host/-o/r",
+        "https://host/o/-r",
+        "/srv/-x/r",
+        "file:///srv/-x/r",
+        "git@host:o/r b",
+        "/srv/git/r b",
+        "git@host:o/r\nb",
+        "git@host:o/\tr",
+        "git@host:o/r\x01",
+        "git@host:o/r\x7f",
+        "ext::sh -c x",
+        "ext::sh",
+        "fd::3",
+        "http://host/o/r",
+        "git://host/o/r",
+        "git+ssh://host/o/r",
+        "ftp://host/o/r",
+        "relative/path",
+        "./repo",
+        "host.example.com/o/r",
+        "file://relative",
+        "https://user:tok@host/o/r",
+        "https://tok@host/o/r",
+        "ssh://user:pw@host/o/r",
+        "ssh://host:notaport/o/r",
+        "https://host",
+        "ssh://host/",
+    ],
+)
+def test_validate_remote_rejects_unsafe_or_unsupported_forms(remote: str) -> None:
+    with pytest.raises(ValueError):
+        workspace.validate_remote(remote)
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        f"https://user:{SECRET}@host.example.com/o/r",
+        f"https://{SECRET}@host.example.com/o/r",
+        f"ssh://git:{SECRET}@host.example.com/o/r",
+    ],
+)
+def test_validate_remote_error_names_the_field_and_never_echoes_the_credential(
+    remote: str,
+) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        workspace.validate_remote(remote, field="target_repo")
+    assert "target_repo" in str(excinfo.value)
+    assert SECRET not in str(excinfo.value)
+    assert SECRET not in repr(excinfo.value)
+
+
+def _forbid_subprocess(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Make every ``subprocess.run`` fail the test; returns the (always empty) call list."""
+    calls: list[list[str]] = []
+
+    def no_run(cmd: list[str], *_a: object, **_kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        raise AssertionError(f"no subprocess may run before validation rejects: {cmd}")
+
+    monkeypatch.setattr(workspace.subprocess, "run", no_run)
+    return calls
+
+
+@pytest.mark.parametrize("branch", ["main", "release/2.0", "feature/x-y_z.1"])
+def test_validate_branch_accepts_valid_branch_names(branch: str) -> None:
+    assert workspace.validate_branch(branch) == branch
+
+
+@pytest.mark.parametrize("branch", ["", "foo..bar", "foo.lock", "@{-1}", "a~b", "a:b", "a/"])
+def test_validate_branch_rejects_what_check_ref_format_rejects(branch: str) -> None:
+    with pytest.raises(ValueError):
+        workspace.validate_branch(branch)
+
+
+@pytest.mark.parametrize(
+    "branch", ["-x", "--upload-pack=x", "a b", "a\tb", "a\nb", "a\x01b", " -x"]
+)
+def test_validate_branch_rejects_options_and_whitespace_without_a_subprocess(
+    branch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    with pytest.raises(ValueError) as excinfo:
+        workspace.validate_branch(branch, field="target_branch")
+    assert "target_branch" in str(excinfo.value)
+    assert calls == []
+
+
+def test_validate_pr_url_accepts_a_pull_request_url() -> None:
+    url = "https://github.com/acme/foo/pull/7"
+    assert workspace.validate_pr_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://github.com/acme/foo/pull/7",
+        "https://github.com/acme/foo/pull/",
+        "https://github.com/acme/foo/pull/x",
+        "https://github.com/acme/foo/pulls/7",
+        "https://github.com/-o/r/pull/1",
+        "https://github.com/o/-r/pull/1",
+        "https://-host/o/r/pull/1",
+        "--repo=x",
+        "-https://github.com/o/r/pull/1",
+        "https://u:t@github.com/o/r/pull/1",
+        "https://github.com:8443/o/r/pull/1",
+        "https://github.com/o/r/pull/1/files",
+        "https://github.com/x/o/r/pull/1",
+        "https://github.com/o/r/pull/1 2",
+        "github.com/o/r/pull/1",
+    ],
+)
+def test_validate_pr_url_rejects_anything_but_https_host_owner_repo_pull_number(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    with pytest.raises(ValueError):
+        workspace.validate_pr_url(url)
+    assert calls == []
+
+
+def test_remote_from_pr_url_maps_a_valid_pr_url_and_rejects_a_malformed_one() -> None:
+    assert (
+        workspace.remote_from_pr_url("https://github.com/acme/foo/pull/7")
+        == "git@github.com:acme/foo.git"
+    )
+    with pytest.raises(ValueError):
+        workspace.remote_from_pr_url("https://github.com/-acme/foo/pull/7")
+    with pytest.raises(ValueError):
+        workspace.remote_from_pr_url("--repo=x")
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "ext::ssh://host/o/r",
+        "ssh://-oProxyCommand=x@host/o/r",
+        "git@-host:o/r",
+        "/srv/-x/r",
+        "https://user:tok@github.com/acme/brain",
+        "http://github.com/acme/brain",
+        "github.com/-acme/brain",
+        "github.com/acme/-brain",
+    ],
+)
+def test_context_remote_rejects_option_looking_or_unsupported_entries(ref: str) -> None:
+    with pytest.raises(ValueError):
+        workspace.context_remote(ref)
+
+
+def test_pull_request_ref_rejects_a_malformed_pr_url_before_any_subprocess(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    with pytest.raises(ValueError):
+        workspace.pull_request_ref(
+            "git@github.com:acme/foo.git",
+            "--repo=x",
+            repos_dir=tmp_path / "repos",
+            locks_dir=tmp_path / "locks",
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "ssh://-oProxyCommand=x@host/o/r",
+        "https://user:tok@github.com/upstream-org/foo",
+        "http://github.com/upstream-org/foo",
+        "git@-github.com:upstream-org/foo.git",
+    ],
+)
+def test_resolve_pr_target_with_an_invalid_override_falls_back_without_gh(
+    override: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = _ForkGh()
+    monkeypatch.setattr(subprocess, "run", gh)
+    assert workspace.resolve_pr_target(FORK, override=override) == workspace.PrTarget()
+    assert gh.calls == []
+
+
+# --- marker tests: an option-looking value never reaches git as an option -------------------------
+
+
+def _bare_origin(tmp_path: Path, *, branches: tuple[str, ...] = ()) -> str:
+    """A local bare origin (cloned from a work repo with one commit and ``branches``)."""
+    work = _init_origin(tmp_path / "work", branches=branches)
+    bare = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "--bare", work, str(bare)], check=True, capture_output=True)
+    return str(bare)
+
+
+def _upload_pack_payload(tmp_path: Path) -> tuple[Path, Path]:
+    """An executable script that touches a marker file; returns ``(script, marker)``."""
+    marker = tmp_path / "pwned"
+    script = tmp_path / "evil.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    script.chmod(0o755)
+    return script, marker
+
+
+def _spy_git(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record every git/gh argv ``workspace`` runs (still running it)."""
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(cmd: list[str], *a: object, **kw: object) -> object:
+        calls.append(list(cmd))
+        return real_run(cmd, *a, **kw)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(workspace.subprocess, "run", spy)
+    return calls
+
+
+def test_upload_pack_marker_positive_control(tmp_path: Path) -> None:
+    # The payload is live: handed to git as an option, it runs.
+    origin = _bare_origin(tmp_path)
+    script, marker = _upload_pack_payload(tmp_path)
+    subprocess.run(
+        ["git", "ls-remote", f"--upload-pack={script}", origin], capture_output=True, check=False
+    )
+    assert marker.exists()
+
+
+def test_sync_mirror_refuses_an_upload_pack_remote_before_any_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script, marker = _upload_pack_payload(tmp_path)
+    calls = _spy_git(monkeypatch)
+    with pytest.raises((ValueError, workspace.GitError)):
+        workspace.sync_mirror(
+            f"--upload-pack={script}", repos_dir=tmp_path / "repos", locks_dir=tmp_path / "locks"
+        )
+    assert not marker.exists()
+    assert calls == []
+
+
+def test_sync_mirror_refuses_an_upload_pack_base_before_any_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    script, marker = _upload_pack_payload(tmp_path)
+    calls = _spy_git(monkeypatch)
+    with pytest.raises((ValueError, workspace.GitError)):
+        workspace.sync_mirror(
+            origin,
+            repos_dir=tmp_path / "repos",
+            locks_dir=tmp_path / "locks",
+            base=f"--upload-pack={script}",
+        )
+    assert not marker.exists()
+    assert calls == []
+
+
+def test_remote_default_branch_refuses_an_upload_pack_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script, marker = _upload_pack_payload(tmp_path)
+    calls = _spy_git(monkeypatch)
+    # Raises instead of quietly falling back to ``main``.
+    with pytest.raises((ValueError, workspace.GitError)):
+        workspace.remote_default_branch(f"--upload-pack={script}")
+    assert not marker.exists()
+    assert calls == []
+
+
+def test_remote_branch_exists_refuses_an_upload_pack_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    mirror = workspace.sync_mirror(
+        origin, repos_dir=tmp_path / "repos", locks_dir=tmp_path / "locks"
+    )
+    script, marker = _upload_pack_payload(tmp_path)
+    calls = _spy_git(monkeypatch)
+    with pytest.raises((ValueError, workspace.GitError)):
+        workspace.remote_branch_exists(mirror, f"--upload-pack={script}")
+    assert not marker.exists()
+    assert calls == []
+
+
+@pytest.mark.parametrize("field", ["target_repo", "target_branch"])
+def test_a_stored_upload_pack_manifest_row_cannot_inject_through_open_work_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    # A row written before validation existed (straight through state.put_manifest) reaches the
+    # sinks directly; the base is taken from the row, as @requires(pin_base=True) does.
+    from centaur import state
+
+    origin = _bare_origin(tmp_path)
+    script, marker = _upload_pack_payload(tmp_path)
+    payload = f"--upload-pack={script}"
+    state_db = tmp_path / "state" / "state.db"
+    row = state.Manifest(
+        task_id="task-1",
+        target_repo=payload if field == "target_repo" else origin,
+        target_branch=payload if field == "target_branch" else "",
+    )
+    state.put_manifest(state_db, row)
+    stored = state.get_manifest(state_db, "task-1")
+    assert stored is not None
+    calls = _spy_git(monkeypatch)
+    with pytest.raises((ValueError, workspace.GitError)):
+        workspace.open_work_session(
+            stored.target_repo,
+            "task-1",
+            repos_dir=tmp_path / "repos",
+            worktrees_dir=tmp_path / "worktrees",
+            locks_dir=tmp_path / "locks",
+            state_db=state_db,
+            base=stored.target_branch or None,
+        )
+    assert not marker.exists()
+    assert calls == []
+
+
+# --- transport restriction on network-facing git calls ------------------------------------------
+
+
+def _hostile_global_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, origin: str) -> Path:
+    """A global git config that allows every transport and rewrites ``origin`` to an ``ext::``
+    command touching a marker; returns the marker path."""
+    marker = tmp_path / "ext-ran"
+    gitconfig = tmp_path / "hostile.gitconfig"
+    gitconfig.write_text(
+        "[user]\n\tname = t\n\temail = t@example.com\n"
+        "[protocol]\n\tallow = always\n"
+        f'[url "ext::sh -c touch% {marker}"]\n\tinsteadOf = {origin}\n'
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    return marker
+
+
+def test_ext_transport_positive_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    origin = _bare_origin(tmp_path)
+    marker = _hostile_global_config(tmp_path, monkeypatch, origin)
+    subprocess.run(["git", "ls-remote", origin], capture_output=True, check=False)
+    assert marker.exists()
+
+
+def test_sync_mirror_clone_restricts_transports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    marker = _hostile_global_config(tmp_path, monkeypatch, origin)
+    with pytest.raises(workspace.GitError):
+        workspace.sync_mirror(origin, repos_dir=tmp_path / "repos", locks_dir=tmp_path / "locks")
+    assert not marker.exists()
+
+
+def test_mirror_push_restricts_transports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_identity: Path
+) -> None:
+    wt = _session(tmp_path)
+    (wt.path / "a.py").write_text("a\n")
+    workspace.commit_all(wt, "feat: a")
+    origin = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=wt.mirror,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    # Only the push is rewritten (pushInsteadOf), so the session -> mirror fetch is unaffected.
+    marker = tmp_path / "ext-ran"
+    host_identity.write_text(
+        host_identity.read_text()
+        + "[protocol]\n\tallow = always\n"
+        + f'[url "ext::sh -c touch% {marker}"]\n\tpushInsteadOf = {origin}\n'
+    )
+    with pytest.raises(workspace.GitError):
+        workspace.push_session_branch(wt)
+    assert not marker.exists()
+
+
+def test_remote_default_branch_restricts_transports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    marker = _hostile_global_config(tmp_path, monkeypatch, origin)
+    workspace.remote_default_branch(origin)
+    assert not marker.exists()
+
+
+def test_remote_branch_exists_restricts_transports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    mirror = workspace.sync_mirror(
+        origin, repos_dir=tmp_path / "repos", locks_dir=tmp_path / "locks"
+    )
+    marker = _hostile_global_config(tmp_path, monkeypatch, origin)
+    with pytest.raises(workspace.GitError):
+        workspace.remote_branch_exists(mirror, "main")
+    assert not marker.exists()
+
+
+def test_local_bare_origins_keep_working_under_the_transport_restriction(tmp_path: Path) -> None:
+    origin = _bare_origin(tmp_path, branches=("release/2.0",))
+    repos, locks = tmp_path / "repos", tmp_path / "locks"
+    assert workspace.remote_default_branch(origin) == "main"
+    assert workspace.remote_default_branch(Path(origin).as_uri()) == "main"
+    mirror = workspace.sync_mirror(origin, repos_dir=repos, locks_dir=locks, base="release/2.0")
+    assert workspace.sync_mirror(origin, repos_dir=repos, locks_dir=locks) == mirror
+    assert workspace.remote_branch_exists(mirror, "release/2.0")
+    assert workspace.remote_branch_exists(mirror, "main")
+    assert not workspace.remote_branch_exists(mirror, "2.0")
+    head = subprocess.run(
+        ["git", "rev-parse", "--verify", "origin/release/2.0"],
+        cwd=mirror,
+        capture_output=True,
+    )
+    assert head.returncode == 0
