@@ -45,7 +45,12 @@ def pr_refs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     seen: list[tuple[str, str]] = []
 
     def fake_ref(
-        remote: str, pr_url: str, *, repos_dir: Path, locks_dir: Path
+        remote: str,
+        pr_url: str,
+        *,
+        repos_dir: Path,
+        locks_dir: Path,
+        identity: workspace.Identity | None = None,
     ) -> workspace.PullRequestRef:
         seen.append((remote, pr_url))
         return workspace.PullRequestRef(number=7, head_branch="feature", base_branch="release")
@@ -211,3 +216,79 @@ async def test_verify_rejects_a_malformed_pr_url_before_any_gh_or_git(
     assert flow == []
     rows = _rows(settings)
     assert len(rows) == 1 and rows[0]["status"] == "error"
+
+
+# --- identity profiles: one identity per task, from target_repo or the PR URL ---------------------
+
+
+def _with_identities(settings: Settings) -> None:
+    from centaur.config import IdentityProfile
+
+    settings.server.identities = {
+        "github.com/acme": IdentityProfile(user_email="acme@example.com"),
+        "github.com/other": IdentityProfile(user_email="other@example.com"),
+    }
+
+
+@pytest.fixture
+def pr_identities(monkeypatch: pytest.MonkeyPatch) -> list[workspace.Identity | None]:
+    """Stub ``pull_request_ref`` like ``pr_refs``, recording the identity it is handed."""
+    seen: list[workspace.Identity | None] = []
+
+    def fake_ref(
+        remote: str,
+        pr_url: str,
+        *,
+        repos_dir: Path,
+        locks_dir: Path,
+        identity: workspace.Identity | None = None,
+    ) -> workspace.PullRequestRef:
+        seen.append(identity)
+        return workspace.PullRequestRef(number=7, head_branch="feature", base_branch="release")
+
+    monkeypatch.setattr(workspace, "pull_request_ref", fake_ref)
+    return seen
+
+
+async def test_verify_by_pr_without_a_manifest_resolves_the_identity_from_the_pr_url(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_identities: list[workspace.Identity | None],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    _with_identities(settings)
+    await verify_tool.centaur_verify(task_id="task-1", pr_url="https://GitHub.com/ACME/foo/pull/7")
+    [ident] = pr_identities
+    assert ident is not None and ident.key == "github.com/acme"
+    assert fake_open.identities == [ident]
+    assert flow[0][1].identity is ident
+
+
+async def test_verify_with_a_manifest_resolves_the_identity_from_target_repo(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_identities: list[workspace.Identity | None],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    # The PR URL names another org; the task's identity still comes from its target_repo.
+    _with_identities(settings)
+    state.put_manifest(
+        settings.state_db,
+        state.Manifest(task_id="task-1", target_repo="https://github.com/acme/foo.git"),
+    )
+    await verify_tool.centaur_verify(task_id="task-1", pr_url="https://github.com/other/foo/pull/7")
+    [ident] = pr_identities
+    assert ident is not None and ident.key == "github.com/acme"
+    [opened] = fake_open.identities
+    assert opened is not None and opened.key == "github.com/acme"
+
+
+async def test_verify_with_no_profiles_opens_the_session_without_an_identity(
+    settings: Settings,
+    fake_open: FakeOpen,
+    pr_identities: list[workspace.Identity | None],
+    flow: list[tuple[Any, workspace.WorkSession]],
+) -> None:
+    await verify_tool.centaur_verify(task_id="task-1", pr_url=PR_URL)
+    assert pr_identities == [None]
+    assert fake_open.identities == [None]

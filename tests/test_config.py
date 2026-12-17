@@ -1631,3 +1631,110 @@ def test_api_key_command_unset_falls_back_to_the_env_var(
 def test_api_key_command_empty_string_is_rejected(tmp_path: Path, table: str) -> None:
     with pytest.raises(ConfigError):
         _llm_settings(tmp_path, f'[llm.{table}]\napi_key_command = ""\n')
+
+
+# --- [identities."<host>[/<org>]"]: per-org identity profiles ------------------------------------
+
+
+def _identities_settings(tmp_path: Path, tables: str) -> config.Settings:
+    target = tmp_path / "config.toml"
+    target.write_text(DOCUMENT + tables)
+    return load_settings(target)
+
+
+def test_a_document_without_identities_has_no_profiles(path: Path) -> None:
+    assert load_settings(path).identities == {}
+
+
+def test_identity_profiles_load_with_any_subset_of_fields(tmp_path: Path) -> None:
+    settings = _identities_settings(
+        tmp_path,
+        '\n[identities."github.com/salesforce-misc"]\n'
+        'gh_token_command = "gh auth token --hostname github.com --user someone"\n'
+        'ssh_key = "~/.ssh/id_ed25519_public"\n'
+        'user_name = "Some One"\n'
+        'user_email = "someone@example.com"\n'
+        'signing_key = "ABCDEF"\n'
+        '\n[identities."github.com"]\n'
+        'user_email = "default@example.com"\n'
+        '\n[identities."git.example.com/team"]\n'
+        'ssh_command = "ssh -F /dev/null"\n',
+    )
+    profiles = settings.identities
+    assert set(profiles) == {"github.com/salesforce-misc", "github.com", "git.example.com/team"}
+    full = profiles["github.com/salesforce-misc"]
+    assert full.gh_token_command == "gh auth token --hostname github.com --user someone"
+    assert full.ssh_key == "~/.ssh/id_ed25519_public"
+    assert full.ssh_command is None
+    assert (full.user_name, full.user_email, full.signing_key) == (
+        "Some One",
+        "someone@example.com",
+        "ABCDEF",
+    )
+    host_default = profiles["github.com"]
+    assert host_default.user_email == "default@example.com"
+    assert host_default.gh_token_command is None and host_default.ssh_key is None
+    assert profiles["git.example.com/team"].ssh_command == "ssh -F /dev/null"
+
+
+def test_identity_keys_are_matched_case_insensitively(tmp_path: Path) -> None:
+    settings = _identities_settings(
+        tmp_path, '\n[identities."GitHub.com/Salesforce-Misc"]\nuser_name = "x"\n'
+    )
+    assert set(settings.identities) == {"github.com/salesforce-misc"}
+
+
+def test_identity_keys_colliding_after_lowercasing_are_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        _identities_settings(
+            tmp_path,
+            '\n[identities."github.com/Acme"]\nuser_name = "a"\n'
+            '\n[identities."github.com/acme"]\nuser_name = "b"\n',
+        )
+
+
+@pytest.mark.parametrize("key", ["github.com/a/b", "-x", "", "github.com/", "/acme", "a b"])
+def test_identity_key_that_is_not_host_or_host_org_is_a_config_error(
+    tmp_path: Path, key: str
+) -> None:
+    with pytest.raises(ConfigError):
+        _identities_settings(tmp_path, f'\n[identities."{key}"]\nuser_name = "x"\n')
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'ssh_key = "~/.ssh/k"\nssh_command = "ssh -i k"\n',
+        'user_name = ""\n',
+        'gh_token_command = "   "\n',
+        'ssh_key = ""\n',
+        'signing_key = " "\n',
+        'user_mail = "typo@example.com"\n',
+    ],
+    ids=["ssh-key-and-command", "empty", "whitespace-command", "empty-key", "blank", "unknown"],
+)
+def test_invalid_identity_profile_is_a_config_error(tmp_path: Path, body: str) -> None:
+    with pytest.raises(ConfigError):
+        _identities_settings(tmp_path, f'\n[identities."github.com/acme"]\n{body}')
+
+
+def test_run_secret_command_returns_the_stripped_output() -> None:
+    assert config.run_secret_command("printf '  tok-123 \\n'", label="the label") == "tok-123"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo LEAKED-OUT; echo LEAKED-ERR >&2; exit 3",
+        "printf ''; echo LEAKED-ERR >&2",
+    ],
+    ids=["non-zero-exit", "prints-nothing"],
+)
+def test_run_secret_command_failure_names_the_label_not_the_output(command: str) -> None:
+    with pytest.raises(SecretNotFoundError) as info:
+        config.run_secret_command(command, label='identity "github.com/acme" gh_token_command')
+    message = str(info.value)
+    assert 'identity "github.com/acme" gh_token_command' in message
+    assert "LEAKED" not in message
+    if "exit 3" in command:
+        assert "3" in message

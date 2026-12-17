@@ -57,6 +57,39 @@ export ANTHROPIC_API_KEY="<your key>"
 centaur configure anthropic
 ```
 
+### Identity profiles
+
+By default centaur acts as the host: gh uses an inherited `GH_TOKEN` or gh's active account, git
+transport uses `~/.ssh/config`, and commits use your global gitconfig. To act as a different
+GitHub identity per org, add optional profiles to `config.toml`, keyed `"<host>/<org>"` or
+`"<host>"` (a host-wide default):
+
+```toml
+[identities."github.com/salesforce-misc"]
+gh_token_command = "gh auth token --hostname github.com --user demianbrecht"
+ssh_key = "~/.ssh/id_ed25519_public"   # or ssh_command = "ssh -F ~/.ssh/config.public"
+user_name = "Demian Brecht"
+user_email = "demianbrecht@gmail.com"
+signing_key = "<keyid>"
+```
+
+- Each task uses one profile, resolved from its `target_repo` (or, for verify-by-PR without a
+  manifest and for reflect, from the PR URL). An SSH alias such as `github-public` is resolved to
+  its real hostname with `ssh -G`. Host and org match case-insensitively: `"<host>/<org>"` first,
+  then `"<host>"`, then no profile. Local paths and `file://` remotes get no profile. A cross-fork
+  PR uses the fork's (the `target_repo`'s) profile, also for gh calls against the parent.
+- Every field is optional; an unset one keeps the default above.
+  - `gh_token_command` runs in the parent for each gh call. Its output goes only into that gh
+    process's environment as `GH_TOKEN` (github.com and `*.ghe.com`), or as `GH_ENTERPRISE_TOKEN`
+    plus `GH_HOST` for other hosts.
+  - `ssh_key` (`ssh -i <key> -o IdentitiesOnly=yes`) or `ssh_command` sets `GIT_SSH_COMMAND` for
+    clone, fetch, ls-remote and push. Context repos resolve their own profile for this only.
+  - `user_name`, `user_email` and `signing_key` are passed to the commit as `-c user.*`; your
+    `gpg.format` and `commit.gpgsign` still apply.
+- `centaur_preflight` lists each profile, the fields it sets, whether its token command yields a
+  token and whether its `ssh_key` file exists.
+- HTTPS git credentials are not covered.
+
 ## Coding harness integration
 
 **Claude Code:**

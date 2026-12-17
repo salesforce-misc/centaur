@@ -135,7 +135,7 @@ def _drive_plan(tmp: Path, settings: Settings, role: str, mp: pytest.MonkeyPatch
     )
     mp.setattr(workspace, "remove_worktree", lambda _wt: None)
     mp.setattr(workspace, "default_branch", lambda _m: "main")
-    mp.setattr(workspace, "remote_default_branch", lambda _r: "main")
+    mp.setattr(workspace, "remote_default_branch", lambda _r, **_kw: "main")
     runner = tp.FakeRunner(review_verdicts=["approve"])
     asyncio.run(tp._run(settings, tp._draft_state(), runner))
     mode = "review" if role == "reviewer" else "draft"

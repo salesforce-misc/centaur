@@ -759,6 +759,7 @@ async def _finalize(ctx: ImplCtx) -> ImplementResultOut:
         session.worktree,
         title,
         body=impl.summary if impl else "",
+        identity=session.identity,
     )
     return ImplementResultOut(
         status="ok",

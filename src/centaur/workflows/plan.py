@@ -203,7 +203,7 @@ async def _prepare(ctx: PlanCtx) -> _ToDraft | _ToRevise | _ToApprove:
         # Default to the target repo's default branch when the caller named none. Resolved via
         # ls-remote (one network call, no clone) before any checkout exists.
         ctx.state.target_branch = ctx.state.target_branch or await asyncio.to_thread(
-            workspace.remote_default_branch, ctx.state.target_repo
+            _remote_default_branch, ctx.deps.settings, ctx.state.target_repo
         )
     if ctx.state.mode is PlanMode.APPROVE:
         return _ToApprove()
@@ -457,17 +457,32 @@ async def _ensure_worktree(ctx: PlanCtx) -> workspace.Worktree:
         return ctx.state.worktree
     settings = ctx.deps.settings
     worktree = await asyncio.to_thread(
-        workspace.create_worktree,
-        ctx.state.target_repo,
-        repos_dir=settings.repos_dir,
-        worktrees_dir=settings.worktrees_dir,
-        locks_dir=settings.state_dir / "locks",
-        base=ctx.state.target_branch or None,
+        _create_target_worktree, settings, ctx.state.target_repo, ctx.state.target_branch or None
     )
     ctx.state.worktree = worktree
     ctx.state.plan_commit = worktree.head_sha
     ctx.state.context_checkouts = await asyncio.to_thread(create_context_checkouts, settings)
     return worktree
+
+
+def _remote_default_branch(settings: Settings, remote: str) -> str:
+    """:func:`workspace.remote_default_branch` as the target repo's identity profile."""
+    identity = workspace.resolve_identity(settings.identities, remote)
+    return workspace.remote_default_branch(remote, identity=identity)
+
+
+def _create_target_worktree(
+    settings: Settings, remote: str, base: str | None
+) -> workspace.Worktree:
+    """The grounding checkout of the target repo, synced as its identity profile."""
+    return workspace.create_worktree(
+        remote,
+        repos_dir=settings.repos_dir,
+        worktrees_dir=settings.worktrees_dir,
+        locks_dir=settings.state_dir / "locks",
+        base=base,
+        identity=workspace.resolve_identity(settings.identities, remote),
+    )
 
 
 async def _remove_worktree(ctx: PlanCtx) -> None:
@@ -486,17 +501,20 @@ def create_context_checkouts(settings: Settings) -> tuple[tuple[str, workspace.W
     becomes a detached depth-1 clone of the default branch via the usual mirror/worktree machinery.
     Context grounding is optional: an entry that fails to resolve or clone is logged as a warning
     and skipped, never failing the run. The caller removes them with
-    :func:`remove_context_checkouts`.
+    :func:`remove_context_checkouts`. Each context remote resolves its own identity profile, used
+    only for the transport of its clone and fetch.
     """
     checkouts: list[tuple[str, workspace.Worktree]] = []
     for entry in settings.context_repos:
         try:
+            remote = workspace.context_remote(entry)
             tree = workspace.create_worktree(
-                workspace.context_remote(entry),
+                remote,
                 repos_dir=settings.repos_dir,
                 worktrees_dir=settings.worktrees_dir,
                 locks_dir=settings.state_dir / "locks",
                 shallow=True,
+                identity=workspace.resolve_identity(settings.identities, remote),
             )
         except (workspace.GitError, ValueError, OSError) as exc:
             _log.warning("skipping context repo %s: could not clone it (%s)", entry, exc)

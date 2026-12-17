@@ -71,6 +71,7 @@ def _fake_gh(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         body: str,
         base: str,
         target: workspace.PrTarget | None = None,
+        identity: workspace.Identity | None = None,
     ) -> str:
         calls["mirror"] = mirror
         calls["head"] = head
@@ -78,9 +79,10 @@ def _fake_gh(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["body"] = body
         calls["base"] = base
         calls["target"] = target
+        calls["identity"] = identity
         return "https://github.com/acme/foo/pull/42"
 
-    def no_real_gh(*args: str, cwd: Path | None = None) -> str:
+    def no_real_gh(*args: str, cwd: Path | None = None, identity: Any = None) -> str:
         # No network in tests: any gh call that is not stubbed reads as a gh error.
         raise workspace.GitError(f"gh disabled in tests: {args}")
 
@@ -557,7 +559,9 @@ def _stub_resolve(
     """Stub fork detection (``gh repo view``) with a fixed result; record its arguments."""
     seen: list[tuple[str, str]] = []
 
-    def fake_resolve(target_repo: str, *, override: str = "") -> workspace.PrTarget:
+    def fake_resolve(
+        target_repo: str, *, override: str = "", identity: Any = None
+    ) -> workspace.PrTarget:
         seen.append((target_repo, override))
         return target
 
@@ -598,7 +602,7 @@ async def test_land_fork_pushes_to_origin_and_targets_the_inferred_parent(
 ) -> None:
     seen = _stub_resolve(monkeypatch, _fork_target())
 
-    def no_parent_probe(_remote: str) -> str:
+    def no_parent_probe(_remote: str, **_kw: Any) -> str:
         raise AssertionError("a pinned target_branch must not probe the parent default")
 
     monkeypatch.setattr(workspace, "remote_default_branch", no_parent_probe)
@@ -640,7 +644,7 @@ async def test_land_fork_empty_target_branch_defaults_to_the_parent_default(
 
     probed: list[str] = []
 
-    def parent_default(remote_url: str) -> str:
+    def parent_default(remote_url: str, **_kw: Any) -> str:
         probed.append(remote_url)
         return "develop"
 
@@ -671,7 +675,7 @@ async def test_land_non_fork_empty_target_branch_uses_the_origin_default(
         session.manifest = session.manifest.model_copy(update={"target_branch": ""})
         return session
 
-    def no_parent_probe(_remote: str) -> str:
+    def no_parent_probe(_remote: str, **_kw: Any) -> str:
         raise AssertionError("a within-origin PR must not probe a parent default")
 
     monkeypatch.setattr(workspace, "open_work_session", open_unpinned)
@@ -706,7 +710,7 @@ async def test_land_origin_override_stays_within_origin_without_gh_repo_view(
 ) -> None:
     gh_calls: list[tuple[str, ...]] = []
 
-    def recording_gh(*args: str, cwd: Path | None = None) -> str:
+    def recording_gh(*args: str, cwd: Path | None = None, identity: Any = None) -> str:
         gh_calls.append(args)
         raise AssertionError(f"no gh call expected with an origin override: {args}")
 
@@ -861,3 +865,56 @@ async def test_land_tool_without_a_manifest_records_no_row(
     with pytest.raises(ValueError, match="no manifest for task-1"):
         await _land_tool(settings, monkeypatch)(task_id="task-1")
     assert _tool_rows(settings) == []
+
+
+async def test_land_cross_fork_uses_the_fork_identity_for_every_gh_and_push_call(
+    tmp_path: Path, _fake_gh: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The target_repo (fork) identity is the one that pushes, so it is also the one land hands to
+    # fork detection, the parent default-branch probe and the PR create against the parent.
+    from centaur.config import IdentityProfile
+
+    fork_identity = workspace.Identity(
+        key="github.com/forker",
+        host="github.com",
+        profile=IdentityProfile(gh_token_command="printf tok"),
+    )
+    resolved: list[Any] = []
+
+    def fake_resolve(
+        target_repo: str, *, override: str = "", identity: Any = None
+    ) -> workspace.PrTarget:
+        resolved.append(identity)
+        return _fork_target()
+
+    probed: list[Any] = []
+
+    def parent_default(remote_url: str, *, identity: Any = None) -> str:
+        probed.append((remote_url, identity))
+        return "develop"
+
+    pushed: list[Any] = []
+    real_push = workspace.push_session_branch
+
+    def spy_push(worktree: workspace.Worktree, **kw: Any) -> None:
+        pushed.append(kw.get("identity"))
+        real_push(worktree, **{k: v for k, v in kw.items() if k != "identity"})
+
+    monkeypatch.setattr(workspace, "resolve_pr_target", fake_resolve)
+    monkeypatch.setattr(workspace, "remote_default_branch", parent_default)
+    monkeypatch.setattr(workspace, "push_session_branch", spy_push)
+    remote = _init_origin(tmp_path / "origin")
+    settings = _settings(tmp_path)
+    session = await _seed_session_with_change(settings, remote)
+    session.manifest = session.manifest.model_copy(update={"target_branch": ""})
+    session.identity = fork_identity
+
+    result = await run_land(
+        LandInputs(target_repo=remote, task_id="task-1"), session, LandDeps(settings=settings)
+    )
+    assert result.status == "ok"
+    assert resolved == [fork_identity]
+    assert probed == [(PARENT_REMOTE, fork_identity)]
+    assert pushed == [fork_identity]
+    assert _fake_gh["target"] == _fork_target()
+    assert _fake_gh["identity"] is fork_identity

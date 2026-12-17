@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import nono_py
@@ -62,6 +63,7 @@ from centaur.config import (
     Settings,
     load_settings,
     model_provider,
+    run_secret_command,
 )
 from centaur.sandbox.host import host_profile
 
@@ -128,6 +130,7 @@ async def run_preflight(
     results["observability"] = _observability(settings)
     results["git"] = _executable("git")
     results["gh"] = _executable("gh")
+    results["identities"] = _identities(settings)
 
     results["llm_backend"] = _llm_backend(settings)
     results["model_api_key"] = _model_api_key(settings)
@@ -228,6 +231,38 @@ def _executable(name: str) -> CheckResult:
     return (
         CheckResult("ready", path) if path else CheckResult("failed", f"{name} not found on PATH")
     )
+
+
+def _identities(settings: Settings) -> CheckResult:
+    """Each identity profile, the fields it sets, its token command and ssh_key file.
+
+    The token command runs (as for a gh call) but only whether it yields a token is reported;
+    neither the token nor the key path is printed.
+    """
+    profiles = settings.identities
+    if not profiles:
+        return CheckResult("skipped", "no [identities] profiles (host gh, ssh and git identity)")
+    failed = False
+    segments: list[str] = []
+    for key, profile in profiles.items():
+        parts = [f"{key}: sets {', '.join(profile.set_fields())}"]
+        if profile.gh_token_command is not None:
+            label = f'identity "{key}" gh_token_command'
+            try:
+                run_secret_command(profile.gh_token_command, label=label)
+            except ConfigError as exc:
+                failed = True
+                parts.append(f"token {exc}")
+            else:
+                parts.append("token ok")
+        if profile.ssh_key is not None:
+            if Path(profile.ssh_key).expanduser().is_file():
+                parts.append("ssh_key exists")
+            else:
+                failed = True
+                parts.append("ssh_key missing")
+        segments.append("; ".join(parts))
+    return CheckResult("failed" if failed else "ready", " | ".join(segments))
 
 
 def _llm_backend(settings: Settings) -> CheckResult:

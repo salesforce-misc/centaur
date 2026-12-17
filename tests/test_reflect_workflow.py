@@ -828,7 +828,7 @@ async def _reflect_tool(
     from centaur.tools import reflect as reflect_tool
 
     monkeypatch.setattr(reflect_tool, "load_settings", lambda: settings)
-    monkeypatch.setattr(reflect_wf, "HostGh", lambda: gh)
+    monkeypatch.setattr(reflect_wf, "HostGh", lambda *_a, **_k: gh)
     if runner is not None:
         monkeypatch.setattr(reflect_wf, "AgentTurnRunner", lambda *_a, **_k: runner)
     return await reflect_tool.centaur_reflect(task_id="task-1", target_repo=TARGET, fast=fast)
@@ -1377,3 +1377,66 @@ def test_lineage_counts_soft_limit_hits_from_child_metrics(tmp_path: Path) -> No
         )
         assert toollog.record_turn(db, rec)
     assert lineage(load_episode(db, "task-1", REPO_KEY)).soft_limit_hits == base + 1
+
+
+# --- identity profiles: HostGh runs gh as the PR URL profile ------------------------------------
+
+
+def test_host_gh_pr_view_and_diff_use_the_pr_url_profile_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from centaur.config import IdentityProfile
+
+    monkeypatch.setenv("GH_TOKEN", "inherited-token")
+    seen: list[tuple[list[str], dict[str, str] | None]] = []
+    real_run = workspace.subprocess.run
+
+    def fake_run(cmd: Any, *a: Any, **kw: Any) -> Any:
+        if isinstance(cmd, str) or cmd[0] != "gh":
+            return real_run(cmd, *a, **kw)  # the profile's token command
+        env = kw.get("env")
+        seen.append((list(cmd), None if env is None else dict(env)))
+        stdout = json.dumps({"number": 2}) if cmd[1:3] == ["pr", "view"] else "diff --git a b\n"
+        return workspace.subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(workspace.subprocess, "run", fake_run)
+    gh = reflect_wf.HostGh(
+        {
+            "github.com/salesforce-misc": IdentityProfile(gh_token_command="printf 'tok-misc\\n'"),
+            "github.com/other": IdentityProfile(gh_token_command="printf 'tok-other\\n'"),
+        }
+    )
+    url = "https://github.com/Salesforce-Misc/centaur/pull/2"
+    assert gh.pr_view(url) == {"number": 2}
+    assert gh.pr_diff(url).startswith("diff --git")
+    assert [c[1:3] for c, _ in seen] == [["pr", "view"], ["pr", "diff"]]
+    for cmd, env in seen:
+        assert env is not None and env["GH_TOKEN"] == "tok-misc", cmd
+
+
+def test_host_gh_revert_search_uses_the_viewed_pr_url_profile_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from centaur.config import IdentityProfile
+
+    monkeypatch.setenv("GH_TOKEN", "inherited-token")
+    seen: list[tuple[list[str], dict[str, str] | None]] = []
+    real_run = workspace.subprocess.run
+
+    def fake_run(cmd: Any, *a: Any, **kw: Any) -> Any:
+        if isinstance(cmd, str) or cmd[0] != "gh":
+            return real_run(cmd, *a, **kw)  # the profile's token command
+        env = kw.get("env")
+        seen.append((list(cmd), None if env is None else dict(env)))
+        stdout = json.dumps({"number": 2}) if cmd[1:3] == ["pr", "view"] else "[]"
+        return workspace.subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(workspace.subprocess, "run", fake_run)
+    gh = reflect_wf.HostGh(
+        {"github.com/salesforce-misc": IdentityProfile(gh_token_command="printf 'tok-misc\\n'")}
+    )
+    gh.pr_view("https://github.com/Salesforce-Misc/centaur/pull/2")
+    assert gh.revert_search("Salesforce-Misc/centaur", 2) == []
+    cmd, env = seen[-1]
+    assert cmd[1:3] == ["pr", "list"]
+    assert env is not None and env["GH_TOKEN"] == "tok-misc"

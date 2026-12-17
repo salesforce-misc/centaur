@@ -34,7 +34,8 @@ cannot be made to append through a planted symlink to a host file; every such ca
 :func:`_session_git` (hooks + fsmonitor off, config-injecting env vars removed). A reused session
 must also be on its deterministic task branch: a child-switched branch is rejected, never
 adopted, so land cannot be steered to push to another branch. Host global/system config is left
-intact, so commits stay authored and signed as the host.
+intact, so commits stay authored and signed as the host unless the task's identity profile sets
+an author or signing key (:class:`Identity`).
 
 **The land handoff** (:func:`push_session_branch`) goes session → mirror → origin: the session
 branch is fetched into a private ``refs/centaur/sessions/<branch>`` ref of the mirror, pushed from
@@ -43,6 +44,12 @@ the mirror with an explicit ``--head`` (:func:`open_pull_request`) — against a
 cross-fork ``<owner>:<branch>`` head when :func:`resolve_pr_target` infers (or the manifest's
 ``pr_base_repo`` override names) one, else within ``origin``.
 Every ``gh`` call goes through :func:`_gh` with :func:`_gh_env` (``GH_CONFIG_DIR`` pinned).
+
+**Identity profiles.** A task resolves at most one :class:`Identity` from its ``target_repo``
+(:func:`resolve_identity`) or a PR URL (:func:`pr_url_identity`), and passes it explicitly to the
+three chokepoints: :func:`_gh` (``GH_TOKEN`` from the profile's token command, per call),
+:func:`_remote_git` (``GIT_SSH_COMMAND``) and :func:`commit_all` (``-c user.*``). With no identity
+every call runs exactly as it would without profiles.
 
 **Remotes, branches and PR URLs are untrusted input.** :func:`validate_remote`,
 :func:`validate_branch` and :func:`validate_pr_url` check them at the tool boundary and again at
@@ -60,15 +67,17 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from centaur import state
+from centaur.config import IdentityProfile, run_secret_command
 from centaur.plans import branch_name
 from centaur.state import Manifest
 
@@ -257,6 +266,158 @@ def remote_from_pr_url(pr_url: str) -> str:
     return f"git@{host}:{owner}/{repo}.git"
 
 
+@dataclass(frozen=True, repr=False)
+class Identity:
+    """The identity profile one task acts as: the matched ``key``, the real ``host`` and its fields.
+
+    Resolved once per task (:func:`resolve_identity`, :func:`pr_url_identity`) and passed to the gh,
+    remote-git and commit chokepoints. The repr shows only the key, so a logged session never shows
+    a key path or command. Nothing here is cached: the token command runs per gh call.
+    """
+
+    key: str
+    host: str
+    profile: IdentityProfile
+
+    def __repr__(self) -> str:
+        return f"Identity({self.key})"
+
+    def gh_env(self, env: dict[str, str]) -> dict[str, str]:
+        """``env`` with the profile's gh token applied (unchanged without ``gh_token_command``).
+
+        github.com and GitHub Enterprise Cloud (``*.ghe.com``) get ``GH_TOKEN`` (dropping an
+        inherited ``GITHUB_TOKEN``); any other host gets ``GH_ENTERPRISE_TOKEN`` and ``GH_HOST``
+        (dropping ``GITHUB_ENTERPRISE_TOKEN``). A failing token command raises
+        :class:`~centaur.config.SecretNotFoundError` naming the profile, never its output.
+        """
+        command = self.profile.gh_token_command
+        if command is None:
+            return env
+        token = run_secret_command(command, label=f'identity "{self.key}" gh_token_command')
+        env = dict(env)
+        if self.host == "github.com" or self.host.endswith(".ghe.com"):
+            env["GH_TOKEN"] = token
+            env.pop("GITHUB_TOKEN", None)
+        else:
+            env["GH_ENTERPRISE_TOKEN"] = token
+            env["GH_HOST"] = self.host
+            env.pop("GITHUB_ENTERPRISE_TOKEN", None)
+        return env
+
+    def ssh_command(self) -> str | None:
+        """The ``GIT_SSH_COMMAND`` for network git calls, or None to keep ``~/.ssh/config``."""
+        if self.profile.ssh_key is not None:
+            key = os.path.expanduser(self.profile.ssh_key)
+            return f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes"
+        return self.profile.ssh_command
+
+    def commit_flags(self) -> tuple[str, ...]:
+        """``-c user.name/user.email/user.signingkey`` for the fields the profile sets."""
+        flags: list[str] = []
+        for name, value in (
+            ("user.name", self.profile.user_name),
+            ("user.email", self.profile.user_email),
+            ("user.signingkey", self.profile.signing_key),
+        ):
+            if value is not None:
+                flags += ["-c", f"{name}={value}"]
+        return tuple(flags)
+
+    def redact(self, text: str) -> str:
+        """``text`` with the profile's ssh_key path (raw and expanded) replaced by ``<ssh_key>``."""
+        key = self.profile.ssh_key
+        if key is None:
+            return text
+        for path in sorted({os.path.expanduser(key), key}, key=len, reverse=True):
+            text = text.replace(path, "<ssh_key>")
+        return text
+
+
+def _remote_host_owner(remote: str) -> tuple[str, str, bool] | None:
+    """``(host, owner, over_ssh)`` of a remote, or None for ``file://``, a local path or junk.
+
+    ``owner`` is the first path segment (``""`` when there is none). ``over_ssh`` marks the forms
+    whose host goes through ssh config (scp-style and ``ssh://``).
+    """
+    value = remote.strip()
+    scheme = _SCHEME.match(value)
+    if scheme:
+        name = scheme.group(1).lower()
+        if name not in ("ssh", "https"):
+            return None
+        authority, _, path = value[scheme.end() :].partition("/")
+        host = authority.rpartition("@")[2].partition(":")[0]
+        over_ssh = name == "ssh"
+    elif scp := _SCP.match(value):
+        _, host, path = scp.groups()
+        over_ssh = True
+    else:
+        return None
+    if not _HOST.fullmatch(host):
+        return None
+    owner = next((segment for segment in path.split("/") if segment), "")
+    return host, owner, over_ssh
+
+
+def _ssh_hostname(alias: str) -> str:
+    """The real hostname ssh config maps ``alias`` to (``ssh -G``, local, no network).
+
+    Falls back to ``alias`` when ssh is missing, fails or times out; ssh's output is never logged.
+    """
+    try:
+        proc = subprocess.run(
+            ["ssh", "-G", alias], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        _log.info("ssh -G %s could not run; matching identities on the alias", alias)
+        return alias
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            field, _, value = line.strip().partition(" ")
+            if field.lower() == "hostname" and value.strip():
+                return value.strip()
+    _log.info("ssh -G %s gave no hostname; matching identities on the alias", alias)
+    return alias
+
+
+def _lookup_identity(
+    profiles: Mapping[str, IdentityProfile], host: str, owner: str
+) -> Identity | None:
+    """The ``<host>/<org>`` profile, else the ``<host>`` default, else None (case-insensitive)."""
+    host = host.lower()
+    for key in (f"{host}/{owner.lower()}", host) if owner else (host,):
+        if key in profiles:
+            return Identity(key=key, host=host, profile=profiles[key])
+    return None
+
+
+def resolve_identity(profiles: Mapping[str, IdentityProfile], remote: str) -> Identity | None:
+    """The identity profile for ``remote``, or None (no profiles, a local remote, or no match).
+
+    The host comes from the URL; an ssh host (scp-style or ``ssh://``) is resolved to its real
+    hostname with ``ssh -G`` first, so an alias such as ``github-public`` matches ``github.com``.
+    With no profiles nothing runs.
+    """
+    if not profiles:
+        return None
+    parts = _remote_host_owner(remote)
+    if parts is None:
+        return None
+    host, owner, over_ssh = parts
+    if over_ssh:
+        host = _ssh_hostname(host)
+    return _lookup_identity(profiles, host, owner)
+
+
+def pr_url_identity(profiles: Mapping[str, IdentityProfile], pr_url: str) -> Identity | None:
+    """The identity profile for a PR URL's host and owner (no ``ssh -G``), or None."""
+    match = _PR_URL.fullmatch(pr_url.strip()) if profiles else None
+    if match is None:
+        return None
+    host, owner, _, _ = match.groups()
+    return _lookup_identity(profiles, host, owner)
+
+
 def _git(
     *args: str,
     cwd: Path | None = None,
@@ -346,9 +507,19 @@ _REMOTE_GIT_FLAGS = (
 )
 
 
-def _remote_git(*args: str, cwd: Path | None = None) -> str:
-    """Run a git command that talks to a remote, over the ssh, https or file transport only."""
-    return _git(*_REMOTE_GIT_FLAGS, *args, cwd=cwd)
+def _remote_git(*args: str, cwd: Path | None = None, identity: Identity | None = None) -> str:
+    """Run a git command that talks to a remote, over the ssh, https or file transport only.
+
+    When ``identity`` sets an ssh key or command, git runs with that ``GIT_SSH_COMMAND`` (this
+    call only), and a failure's message has the key path redacted.
+    """
+    ssh = identity.ssh_command() if identity is not None else None
+    if identity is None or ssh is None:
+        return _git(*_REMOTE_GIT_FLAGS, *args, cwd=cwd)
+    try:
+        return _git(*_REMOTE_GIT_FLAGS, *args, cwd=cwd, env={**os.environ, "GIT_SSH_COMMAND": ssh})
+    except GitError as exc:
+        raise GitError(identity.redact(str(exc))) from None
 
 
 def _session_git(*args: str, cwd: Path | None = None) -> str:
@@ -356,7 +527,8 @@ def _session_git(*args: str, cwd: Path | None = None) -> str:
 
     Hooks and fsmonitor are forced off and config-injecting env vars are removed, so nothing a child
     planted in a session ``.git`` executes in the unsandboxed parent. Host global/system config is
-    untouched (author, ``commit.gpgsign``, ``user.signingkey`` stay the operator's).
+    untouched (author, ``commit.gpgsign``, ``user.signingkey`` stay the operator's unless a caller
+    passes an identity profile's ``-c user.*`` flags, as :func:`commit_all` does).
     """
     return _git(*_SESSION_GIT_FLAGS, *args, cwd=cwd, env=_scrubbed_git_env())
 
@@ -493,7 +665,7 @@ class _GhFailed(GitError):
         self.detail = detail
 
 
-def _gh_env() -> dict[str, str]:
+def _gh_env(identity: Identity | None = None) -> dict[str, str]:
     """The process environment with ``GH_CONFIG_DIR`` always pinned, for every ``gh`` call.
 
     ``gh`` reads its hosts/auth config from ``$GH_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/gh``, else
@@ -502,23 +674,27 @@ def _gh_env() -> dict[str, str]:
     known GitHub host" / "run gh auth login". So: a pre-set ``GH_CONFIG_DIR`` is honoured as-is;
     otherwise it is pinned to ``$XDG_CONFIG_HOME/gh`` when that dir already holds a ``hosts.yml``
     (an operator who deliberately keeps gh there), else to the operator's ``~/.config/gh``.
+
+    With an ``identity`` whose profile sets ``gh_token_command``, the token is applied on top
+    (:meth:`Identity.gh_env`), overriding an inherited token for this call only.
     """
     env = dict(os.environ)
-    if env.get("GH_CONFIG_DIR"):
-        return env
-    xdg = env.get("XDG_CONFIG_HOME")
-    if xdg and (Path(xdg) / "gh" / "hosts.yml").is_file():
-        env["GH_CONFIG_DIR"] = str(Path(xdg) / "gh")
-    else:
-        env["GH_CONFIG_DIR"] = str(Path.home() / ".config" / "gh")
-    return env
+    if not env.get("GH_CONFIG_DIR"):
+        xdg = env.get("XDG_CONFIG_HOME")
+        if xdg and (Path(xdg) / "gh" / "hosts.yml").is_file():
+            env["GH_CONFIG_DIR"] = str(Path(xdg) / "gh")
+        else:
+            env["GH_CONFIG_DIR"] = str(Path.home() / ".config" / "gh")
+    return env if identity is None else identity.gh_env(env)
 
 
-def _gh(*args: str, cwd: Path | None = None) -> str:
+def _gh(*args: str, cwd: Path | None = None, identity: Identity | None = None) -> str:
     """Run a ``gh`` command with :func:`_gh_env`, reusing the host's GitHub auth.
 
-    The single ``gh`` subprocess sink in this module. Raises :class:`GitError` on failure.
+    The single ``gh`` subprocess sink in this module. ``identity`` (the task's profile) supplies
+    the token when it sets one. Raises :class:`GitError` on failure.
     """
+    env = _gh_env(identity)
     try:
         completed = subprocess.run(
             ["gh", *args],
@@ -526,7 +702,7 @@ def _gh(*args: str, cwd: Path | None = None) -> str:
             capture_output=True,
             text=True,
             check=True,
-            env=_gh_env(),
+            env=env,
         )
     except FileNotFoundError as exc:
         raise GitError("gh executable not found on PATH") from exc
@@ -603,7 +779,9 @@ class PrTarget:
         return ("--repo", self.repo) if self.repo else ()
 
 
-def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
+def resolve_pr_target(
+    target_repo: str, *, override: str = "", identity: Identity | None = None
+) -> PrTarget:
     """Resolve where land opens the PR for a branch pushed to ``target_repo``. Never raises.
 
     * ``override == PR_BASE_ORIGIN`` (``"origin"``): stay within origin; no ``gh`` call.
@@ -618,7 +796,7 @@ def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
 
     A non-fork, an unparseable URL, an override :func:`validate_remote` rejects, or any ``gh``
     failure / unexpected output falls back to the within-origin :class:`PrTarget`, so fork
-    detection can never fail land.
+    detection can never fail land. Every ``gh`` call runs as ``identity`` (the task's profile).
     """
     override = override.strip()
     if override == PR_BASE_ORIGIN:
@@ -633,10 +811,12 @@ def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
                 repo=gh_repo_slug(override),
                 owner=owner,
                 parent_remote=override,
-                owner_is_org=_owner_is_org(target_repo),
+                owner_is_org=_owner_is_org(target_repo, identity=identity),
             )
         fields = "isFork,parent,isInOrganization"
-        view = json.loads(_gh("repo", "view", gh_repo_slug(target_repo), "--json", fields))
+        view = json.loads(
+            _gh("repo", "view", gh_repo_slug(target_repo), "--json", fields, identity=identity)
+        )
         parent = view.get("parent") if view.get("isFork") is True else None
         if not parent:
             _log.info("%s is not a fork; the PR is opened within origin", target_repo)
@@ -658,7 +838,7 @@ def resolve_pr_target(target_repo: str, *, override: str = "") -> PrTarget:
     )
 
 
-def _owner_is_org(remote: str) -> bool:
+def _owner_is_org(remote: str, *, identity: Identity | None = None) -> bool:
     """Whether ``remote``'s owner is a GitHub organization (one ``gh repo view``; False on error).
 
     Used only to choose :func:`open_pull_request`'s create path for an override-set fork target: an
@@ -666,7 +846,16 @@ def _owner_is_org(remote: str) -> bool:
     Best-effort — any failure degrades to the user-fork ``gh pr create`` path.
     """
     try:
-        view = json.loads(_gh("repo", "view", gh_repo_slug(remote), "--json", "isInOrganization"))
+        view = json.loads(
+            _gh(
+                "repo",
+                "view",
+                gh_repo_slug(remote),
+                "--json",
+                "isInOrganization",
+                identity=identity,
+            )
+        )
         return bool(view.get("isInOrganization") is True)
     except (GitError, ValueError, KeyError, TypeError) as exc:
         _log.info("org-owner probe for %s failed (%s); assuming a user fork", remote, exc)
@@ -731,7 +920,7 @@ def _default_branch(mirror: Path) -> str:
     return ref.split("/", 1)[-1] if "/" in ref else ref
 
 
-def remote_branch_exists(mirror: Path, branch: str) -> bool:
+def remote_branch_exists(mirror: Path, branch: str, *, identity: Identity | None = None) -> bool:
     """Whether ``branch`` exists on the mirror's ``origin`` remote (queried authoritatively).
 
     ``branch`` is checked with :func:`validate_branch` (``ValueError``) and queried as the full
@@ -739,16 +928,24 @@ def remote_branch_exists(mirror: Path, branch: str) -> bool:
     """
     branch = validate_branch(branch, field="branch")
     return bool(
-        _remote_git("ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=mirror).strip()
+        _remote_git(
+            "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=mirror, identity=identity
+        ).strip()
     )
 
 
-def _fetch_branch(mirror: Path, branch: str) -> None:
+def _fetch_branch(mirror: Path, branch: str, *, identity: Identity | None = None) -> None:
     """Fetch ``origin/<branch>`` into the mirror with a full refspec (never parsed as an option)."""
-    _remote_git("fetch", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=mirror)
+    _remote_git(
+        "fetch",
+        "origin",
+        f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+        cwd=mirror,
+        identity=identity,
+    )
 
 
-def remote_default_branch(remote: str) -> str:
+def remote_default_branch(remote: str, *, identity: Identity | None = None) -> str:
     """Resolve a remote's default branch with ``git ls-remote --symref`` — no clone.
 
     Reads the remote ``HEAD`` symref authoritatively in one network call
@@ -759,7 +956,7 @@ def remote_default_branch(remote: str) -> str:
     """
     remote = validate_remote(remote)
     try:
-        output = _remote_git("ls-remote", "--symref", "--", remote, "HEAD")
+        output = _remote_git("ls-remote", "--symref", "--", remote, "HEAD", identity=identity)
     except GitError:
         return "main"
     for line in output.splitlines():
@@ -791,7 +988,14 @@ def context_remote(ref: str) -> str:
     return validate_remote(f"git@{host}:{path}.git", field="context repo")
 
 
-def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | None = None) -> Path:
+def sync_mirror(
+    remote: str,
+    *,
+    repos_dir: Path,
+    locks_dir: Path,
+    base: str | None = None,
+    identity: Identity | None = None,
+) -> Path:
     """Clone ``remote`` under ``repos_dir`` if absent, otherwise fetch it. Returns the mirror path.
 
     The default branch is always fetched. When ``base`` names a different branch it is verified to
@@ -801,7 +1005,7 @@ def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | No
     ``remote`` and ``base`` are checked first (:func:`validate_remote`, :func:`validate_branch`;
     ``ValueError`` before any git runs), so a stored manifest row cannot inject a git option; the
     remote is passed after ``--`` and branches as full refspecs. Every call that talks to the remote
-    is restricted to the ssh, https and file transports.
+    is restricted to the ssh, https and file transports, and runs with ``identity``'s ssh settings.
 
     The whole clone-or-update runs under a per-repo ``flock`` so parallel callers don't collide.
     """
@@ -823,16 +1027,16 @@ def sync_mirror(remote: str, *, repos_dir: Path, locks_dir: Path, base: str | No
                     f"mirror {name!r} already exists for a different remote ({existing!r}); "
                     f"refusing to reuse it for {remote!r}"
                 )
-            _remote_git("fetch", "--prune", "origin", cwd=mirror)
+            _remote_git("fetch", "--prune", "origin", cwd=mirror, identity=identity)
         else:
             repos_dir.mkdir(parents=True, exist_ok=True)
-            _remote_git("clone", "--", remote, str(mirror))
+            _remote_git("clone", "--", remote, str(mirror), identity=identity)
         branch = _default_branch(mirror)
-        _fetch_branch(mirror, branch)
+        _fetch_branch(mirror, branch, identity=identity)
         if base and base != branch:
-            if not remote_branch_exists(mirror, base):
+            if not remote_branch_exists(mirror, base, identity=identity):
                 raise GitError(f"branch {base!r} does not exist on {remote}")
-            _fetch_branch(mirror, base)
+            _fetch_branch(mirror, base, identity=identity)
     return mirror
 
 
@@ -844,6 +1048,7 @@ def create_worktree(
     locks_dir: Path,
     base: str | None = None,
     shallow: bool = False,
+    identity: Identity | None = None,
 ) -> Worktree:
     """Sync the mirror and create a fresh, ephemeral isolated clone off the current base.
 
@@ -857,9 +1062,12 @@ def create_worktree(
 
     ``base`` (default: the repo's default branch) is verified to exist and fetched by
     :func:`sync_mirror`. ``shallow=True`` makes a depth-1 clone (the read-only context-repo
-    checkouts). The returned :class:`Worktree` carries ``head_sha``, the commit it was created at.
+    checkouts). ``identity`` is the remote's profile, used for the mirror sync's transport. The
+    returned :class:`Worktree` carries ``head_sha``, the commit it was created at.
     """
-    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base)
+    mirror = sync_mirror(
+        remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base, identity=identity
+    )
     name = repo_name(remote)
     path = worktrees_dir / name / uuid.uuid4().hex
     source_ref = base or _default_branch(mirror)
@@ -895,11 +1103,15 @@ class WorkSession:
     end-to-end-local carrier), False when it was freshly created or reconstructed from the remote
     branch. implement uses it to skip re-bootstrapping an environment a prior run already built in
     place (the venv/deps are still on disk; the repo_guide cache already carries the commands).
+
+    ``identity`` is the task's resolved profile (None: today's host identity), reused by every
+    later gh, push and commit call on the session.
     """
 
     worktree: Worktree
     manifest: Manifest
     reused: bool = False
+    identity: Identity | None = None
 
 
 def session_worktree_path(worktrees_dir: Path, repo_key: str, task_id: str) -> Path:
@@ -916,6 +1128,7 @@ def open_work_session(
     locks_dir: Path,
     state_db: Path,
     base: str | None = None,
+    identity: Identity | None = None,
 ) -> WorkSession:
     """Attach to the work session for a task: reuse the checkout, or reconstruct it.
 
@@ -940,7 +1153,8 @@ def open_work_session(
     ``task_id -> repo`` binding plus ``target_branch`` (pinned at creation) and ``base_sha`` (the
     FIXED pin, set once on the first creation that makes a worktree, NEVER advanced). An existing
     row keeps its ``base_sha`` and ``target_branch``. The caller is expected to hold
-    :func:`session_lock` for the run.
+    :func:`session_lock` for the run. ``identity`` is used for every remote git call and carried on
+    the returned session.
     """
     name = repo_name(remote)
     branch = branch_name(task_id)
@@ -954,7 +1168,7 @@ def open_work_session(
     if os.path.lexists(path):
         # Reuse the existing local checkout as-is. Scrub its (child-writable) .git first, then
         # recover its branch/head from git.
-        mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir)
+        mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, identity=identity)
         probe = Worktree(repo=name, mirror=mirror, path=path, branch="")
         scrub_session_git(probe)
         current_branch = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=path).strip()
@@ -981,11 +1195,13 @@ def open_work_session(
         manifest = _persist_manifest(
             state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
         )
-        return WorkSession(worktree=worktree, manifest=manifest, reused=True)
+        return WorkSession(worktree=worktree, manifest=manifest, reused=True, identity=identity)
 
     # No local checkout: reconstruct from the remote branch if it exists, else create fresh.
-    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base)
-    reconstruct = remote_branch_exists(mirror, branch)
+    mirror = sync_mirror(
+        remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base, identity=identity
+    )
+    reconstruct = remote_branch_exists(mirror, branch, identity=identity)
     target_branch = (
         existing.target_branch
         if existing is not None and existing.target_branch
@@ -994,7 +1210,7 @@ def open_work_session(
     with _repo_lock(locks_dir, name):
         path.parent.mkdir(parents=True, exist_ok=True)
         if reconstruct:
-            _fetch_branch(mirror, branch)
+            _fetch_branch(mirror, branch, identity=identity)
             source_ref = branch
         else:
             source_ref = target_branch
@@ -1004,7 +1220,7 @@ def open_work_session(
     manifest = _persist_manifest(
         state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
     )
-    return WorkSession(worktree=worktree, manifest=manifest, reused=False)
+    return WorkSession(worktree=worktree, manifest=manifest, reused=False, identity=identity)
 
 
 def _persist_manifest(
@@ -1056,15 +1272,18 @@ def worktree_has_changes(worktree: Worktree) -> bool:
     return bool(_session_git("status", "--porcelain", cwd=worktree.path).strip())
 
 
-def commit_all(worktree: Worktree, message: str, *, body: str = "") -> None:
+def commit_all(
+    worktree: Worktree, message: str, *, body: str = "", identity: Identity | None = None
+) -> None:
     """Stage every change in the session (including new files) and commit it.
 
     ``message`` is the subject; a non-empty ``body`` becomes the commit body (a second ``-m``).
-    The commit is authored, committed, and signed entirely as the host operator: no author override
-    is applied, so the author, committer, and signing configuration (``commit.gpgsign``,
-    ``user.signingkey``) are all the host's. Centaur is an extension of the local operator and
-    deliberately takes no commit attribution. No ``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``, or signing
-    override is ever passed.
+    The commit is authored, committed, and signed as the host operator: no author override unless
+    an identity profile sets one. When ``identity`` sets ``user_name``, ``user_email`` or
+    ``signing_key``, the commit passes ``-c user.name``/``user.email``/``user.signingkey`` for
+    those fields only; everything else (the unset fields, ``gpg.format``, ``commit.gpgsign``) stays
+    the host's. Centaur is an extension of the local operator and deliberately takes no commit
+    attribution. No ``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``, or signing override is ever passed.
 
     The session ``.git`` is untrusted: it is scrubbed first and git runs hardened (hooks and
     fsmonitor off, config-injecting env removed), so only the repo-local layer — the one a child
@@ -1072,13 +1291,15 @@ def commit_all(worktree: Worktree, message: str, *, body: str = "") -> None:
     """
     scrub_session_git(worktree)
     _session_git("add", "-A", cwd=worktree.path)
-    args = ["commit", "-m", message]
+    args = [*(identity.commit_flags() if identity is not None else ()), "commit", "-m", message]
     if body:
         args += ["-m", body]
     _session_git(*args, cwd=worktree.path)
 
 
-def commit_all_if_changed(worktree: Worktree, message: str, *, body: str = "") -> bool:
+def commit_all_if_changed(
+    worktree: Worktree, message: str, *, body: str = "", identity: Identity | None = None
+) -> bool:
     """Commit all changes only when there are any; return whether a commit was made.
 
     ``git commit`` fails on an empty index, so a stage that produced no change (a no-op re-run, or a
@@ -1087,7 +1308,7 @@ def commit_all_if_changed(worktree: Worktree, message: str, *, body: str = "") -
     """
     if not worktree_has_changes(worktree):
         return False
-    commit_all(worktree, message, body=body)
+    commit_all(worktree, message, body=body, identity=identity)
     return True
 
 
@@ -1131,7 +1352,9 @@ def undo_stray_commits(worktree: Worktree, expected_head: str) -> int:
     return count
 
 
-def push_session_branch(worktree: Worktree, *, locks_dir: Path | None = None) -> None:
+def push_session_branch(
+    worktree: Worktree, *, locks_dir: Path | None = None, identity: Identity | None = None
+) -> None:
     """Push the session branch to ``origin/<branch>`` via the mirror — the ONLY push.
 
     session → mirror → origin, all in the parent: the session is scrubbed, its branch is fetched
@@ -1144,7 +1367,7 @@ def push_session_branch(worktree: Worktree, *, locks_dir: Path | None = None) ->
 
     Defense-in-depth: the live checked-out branch must match ``worktree.branch`` (the deterministic
     task branch). A child-switched HEAD is refused so it cannot push to another branch with the
-    operator's credentials.
+    operator's credentials. The mirror push runs with ``identity``'s ssh settings.
     """
     scrub_session_git(worktree)
     branch = worktree.branch
@@ -1171,7 +1394,9 @@ def push_session_branch(worktree: Worktree, *, locks_dir: Path | None = None) ->
             f"+refs/heads/{branch}:{private}",
         )
         try:
-            _remote_git("push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror)
+            _remote_git(
+                "push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror, identity=identity
+            )
         finally:
             with contextlib.suppress(GitError):
                 _git("update-ref", "-d", private, cwd=mirror)
@@ -1185,6 +1410,7 @@ def open_pull_request(
     body: str,
     base: str,
     target: PrTarget = PrTarget(),
+    identity: Identity | None = None,
 ) -> str:
     """Open a PR for branch ``head`` with the GitHub CLI from the mirror; return its URL.
 
@@ -1209,11 +1435,19 @@ def open_pull_request(
     same target repo, with the same head) rather than raising. Both create paths report this (``gh
     pr create`` stderr and the REST 422 both say "already exists"). Any other failure raises
     :class:`GitError` ``gh pr create failed (<rc>): <detail>`` (the PR body is not echoed).
+
+    Every ``gh`` call runs as ``identity`` (the target_repo's profile, also against a parent).
     """
     try:
         if target.owner_is_org:
             return _create_pr_via_api(
-                mirror, head=head, title=title, body=body, base=base, target=target
+                mirror,
+                head=head,
+                title=title,
+                body=body,
+                base=base,
+                target=target,
+                identity=identity,
             )
         return _gh(
             "pr",
@@ -1228,17 +1462,25 @@ def open_pull_request(
             "--body",
             body,
             cwd=mirror,
+            identity=identity,
         )
     except _GhFailed as exc:
         if "already exists" in exc.detail.lower():
-            return _existing_pr_url(mirror, head, target=target)
+            return _existing_pr_url(mirror, head, target=target, identity=identity)
         raise GitError(f"gh pr create failed ({exc.returncode}): {exc.detail}") from exc
     except GitError as exc:
         raise GitError(f"{exc}; cannot open a pull request") from exc
 
 
 def _create_pr_via_api(
-    mirror: Path, *, head: str, title: str, body: str, base: str, target: PrTarget
+    mirror: Path,
+    *,
+    head: str,
+    title: str,
+    body: str,
+    base: str,
+    target: PrTarget,
+    identity: Identity | None = None,
 ) -> str:
     """Create a PR against ``target.repo`` via the REST API and return its URL.
 
@@ -1271,10 +1513,13 @@ def _create_pr_via_api(
         "-q",
         ".html_url",
         cwd=mirror,
+        identity=identity,
     )
 
 
-def _existing_pr_url(mirror: Path, head: str, *, target: PrTarget = PrTarget()) -> str:
+def _existing_pr_url(
+    mirror: Path, head: str, *, target: PrTarget = PrTarget(), identity: Identity | None = None
+) -> str:
     """The URL of the PR already open for branch ``head`` (``gh pr view`` in the mirror).
 
     Target-aware like :func:`open_pull_request`: against a parent it views
@@ -1290,6 +1535,7 @@ def _existing_pr_url(mirror: Path, head: str, *, target: PrTarget = PrTarget()) 
         "-q",
         ".url",
         cwd=mirror,
+        identity=identity,
     )
 
 
@@ -1303,17 +1549,31 @@ class PullRequestRef:
 
 
 def pull_request_ref(
-    remote: str, pr_url: str, *, repos_dir: Path, locks_dir: Path
+    remote: str,
+    pr_url: str,
+    *,
+    repos_dir: Path,
+    locks_dir: Path,
+    identity: Identity | None = None,
 ) -> PullRequestRef:
     """Resolve a PR's number + head/base branches via ``gh`` (run inside the repo's mirror).
 
     ``pr_url`` is checked with :func:`validate_pr_url` (``ValueError``) before any git or gh call.
+    The mirror sync and the ``gh`` call run as ``identity``.
     """
     import json as _json
 
     pr_url = validate_pr_url(pr_url)
-    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir)
-    raw = _gh("pr", "view", pr_url, "--json", "number,headRefName,baseRefName", cwd=mirror)
+    mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, identity=identity)
+    raw = _gh(
+        "pr",
+        "view",
+        pr_url,
+        "--json",
+        "number,headRefName,baseRefName",
+        cwd=mirror,
+        identity=identity,
+    )
     data = _json.loads(raw)
     return PullRequestRef(
         number=int(data["number"]),

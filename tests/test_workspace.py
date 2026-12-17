@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from centaur import workspace
+from centaur import config, workspace
 
 
 @pytest.mark.parametrize(
@@ -1574,3 +1575,548 @@ def test_local_bare_origins_keep_working_under_the_transport_restriction(tmp_pat
         capture_output=True,
     )
     assert head.returncode == 0
+
+
+# --- identity profiles: resolution ----------------------------------------------------------------
+
+
+def _profile(**fields: str) -> config.IdentityProfile:
+    return config.IdentityProfile(**fields)  # type: ignore[arg-type]
+
+
+def _identity(key: str, host: str, **fields: str) -> workspace.Identity:
+    return workspace.Identity(key=key, host=host, profile=_profile(**fields))
+
+
+class _FakeSshG:
+    """A stubbed ``subprocess.run`` answering ``ssh -G <alias>`` from a table (no other process)."""
+
+    def __init__(self, hostnames: dict[str, str], *, returncode: int = 0) -> None:
+        self.hostnames = hostnames
+        self.returncode = returncode
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd: list[str], *_a: object, **_kw: object) -> object:
+        self.calls.append(list(cmd))
+        assert list(cmd[:2]) == ["ssh", "-G"], f"unexpected subprocess: {cmd}"
+        alias = cmd[-1]
+        host = self.hostnames.get(alias, alias)
+        stdout = f"user git\nhostname {host}\nport 22\nidentitiesonly no\n"
+        if self.returncode != 0:
+            return subprocess.CompletedProcess(cmd, self.returncode, stdout="", stderr="boom")
+        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+
+def _profiles() -> dict[str, config.IdentityProfile]:
+    return {
+        "github.com/salesforce-misc": _profile(user_email="personal@example.com"),
+        "github.com": _profile(user_email="default@example.com"),
+        "git.example.com/team": _profile(user_email="team@example.com"),
+    }
+
+
+def test_resolve_identity_with_no_profiles_runs_no_subprocess(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    assert workspace.resolve_identity({}, "git@github-public:salesforce-misc/centaur.git") is None
+    assert workspace.resolve_identity({}, "https://github.com/acme/foo.git") is None
+    assert calls == []
+
+
+def test_resolve_identity_resolves_an_ssh_alias_with_ssh_g_case_insensitively(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ssh = _FakeSshG({"github-public": "GitHub.com"})
+    monkeypatch.setattr(workspace.subprocess, "run", ssh)
+    ident = workspace.resolve_identity(_profiles(), "git@github-public:Salesforce-Misc/centaur.git")
+    assert ident is not None
+    assert ident.key == "github.com/salesforce-misc"
+    assert ident.host == "github.com"
+    assert ident.profile.user_email == "personal@example.com"
+    assert [c[:2] for c in ssh.calls] == [["ssh", "-G"]]
+    assert ssh.calls[0][-1] == "github-public"
+
+
+def test_resolve_identity_resolves_an_ssh_url_alias_with_ssh_g(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ssh = _FakeSshG({"work": "git.example.com"})
+    monkeypatch.setattr(workspace.subprocess, "run", ssh)
+    ident = workspace.resolve_identity(_profiles(), "ssh://git@work:2222/team/proj.git")
+    assert ident is not None and ident.key == "git.example.com/team"
+    assert ssh.calls and ssh.calls[0][-1] == "work"
+
+
+@pytest.mark.parametrize("failure", ["exit", "missing"])
+def test_resolve_identity_falls_back_to_the_alias_when_ssh_g_fails(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    if failure == "exit":
+        monkeypatch.setattr(workspace.subprocess, "run", _FakeSshG({}, returncode=255))
+    else:
+
+        def no_ssh(*_a: object, **_kw: object) -> object:
+            raise FileNotFoundError("ssh")
+
+        monkeypatch.setattr(workspace.subprocess, "run", no_ssh)
+    profiles = {"github-public/salesforce-misc": _profile(user_name="alias")}
+    ident = workspace.resolve_identity(profiles, "git@github-public:salesforce-misc/centaur.git")
+    assert ident is not None and ident.key == "github-public/salesforce-misc"
+    assert (
+        workspace.resolve_identity(_profiles(), "git@github-public:salesforce-misc/x.git") is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("remote", "expected"),
+    [
+        ("https://github.com/salesforce-misc/centaur.git", "github.com/salesforce-misc"),
+        ("https://GitHub.com/SALESFORCE-MISC/centaur", "github.com/salesforce-misc"),
+        ("https://github.com/other-org/foo.git", "github.com"),
+        ("https://git.example.com/team/proj.git", "git.example.com/team"),
+        ("https://git.example.com/elsewhere/proj.git", None),
+        ("https://gitlab.com/salesforce-misc/centaur.git", None),
+    ],
+)
+def test_resolve_identity_prefers_host_org_then_host_then_none_for_https_without_ssh_g(
+    monkeypatch: pytest.MonkeyPatch, remote: str, expected: str | None
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    ident = workspace.resolve_identity(_profiles(), remote)
+    assert (ident.key if ident else None) == expected
+    assert calls == []
+
+
+@pytest.mark.parametrize("remote", ["/srv/git/foo", "file:///srv/git/foo", "file://host/x/y"])
+def test_resolve_identity_gives_local_and_file_remotes_no_profile(
+    monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    assert workspace.resolve_identity(_profiles(), remote) is None
+    assert calls == []
+
+
+def test_pr_url_identity_resolves_from_the_pr_host_and_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    ident = workspace.pr_url_identity(
+        _profiles(), "https://GitHub.com/Salesforce-Misc/centaur/pull/2"
+    )
+    assert ident is not None and ident.key == "github.com/salesforce-misc"
+    assert ident.host == "github.com"
+    other = workspace.pr_url_identity(_profiles(), "https://github.com/acme/foo/pull/3")
+    assert other is not None and other.key == "github.com"
+    assert workspace.pr_url_identity(_profiles(), "https://gitlab.com/acme/foo/pull/3") is None
+    assert workspace.pr_url_identity({}, "https://github.com/acme/foo/pull/3") is None
+    assert calls == []
+
+
+def test_identity_repr_shows_no_key_path_or_command() -> None:
+    ident = _identity(
+        "github.com/acme",
+        "github.com",
+        ssh_key="/secret/path/id_key",
+        gh_token_command="cat /secret/token-file",
+    )
+    assert "/secret" not in repr(ident)
+    assert "github.com/acme" in repr(ident)
+
+
+# --- identity profiles: gh env --------------------------------------------------------------------
+
+_PROFILE_TOKEN = "tok-from-profile"
+
+
+class _TokenForkGh(_ForkGh):
+    """:class:`_ForkGh` that lets shell (token) commands and git run for real; gh stays faked."""
+
+    _real_run = staticmethod(subprocess.run)
+
+    def __call__(  # type: ignore[override]
+        self, cmd: list[str] | str, *a: object, **kw: object
+    ) -> subprocess.CompletedProcess[str]:
+        if isinstance(cmd, str) or cmd[0] != "gh":
+            return self._real_run(cmd, *a, **kw)  # type: ignore[call-overload,no-any-return]
+        return super().__call__(cmd, *a, **kw)
+
+
+@pytest.fixture
+def inherited_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GH_TOKEN", "inherited-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "inherited-github-token")
+
+
+def _token_identity(key: str = "github.com/forker", host: str = "github.com") -> workspace.Identity:
+    return _identity(key, host, gh_token_command=f"printf '{_PROFILE_TOKEN}\\n'")
+
+
+def test_every_gh_call_carries_the_profile_token_over_an_inherited_one(
+    tmp_path: Path,
+    redirected_xdg: Path,
+    inherited_tokens: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ident = _token_identity()
+    gh = _TokenForkGh(create_returncode=1, create_stderr="a pull request ... already exists")
+    monkeypatch.setattr(subprocess, "run", gh)
+    # resolve_pr_target (gh repo view), _owner_is_org (override path), gh pr create (fails as
+    # already-exists) -> _existing_pr_url, the org-fork REST path and a direct _existing_pr_url.
+    target = workspace.resolve_pr_target(FORK, identity=ident)
+    workspace.resolve_pr_target(FORK, override=OVERRIDE, identity=ident)
+    workspace.open_pull_request(
+        tmp_path, head="task-1", title="t", body="b", base="main", target=target, identity=ident
+    )
+    workspace.open_pull_request(
+        tmp_path,
+        head="task-1",
+        title="t",
+        body="b",
+        base="main",
+        target=_org_fork_target(),
+        identity=ident,
+    )
+    workspace._existing_pr_url(tmp_path, "task-1", identity=ident)
+
+    kinds = {tuple(c[:3]) for c, _ in gh.calls}
+    assert {("gh", "repo", "view"), ("gh", "pr", "create"), ("gh", "pr", "view")} <= kinds
+    assert gh.cmds("gh", "api")
+    for (cmd, _), env in zip(gh.calls, gh.envs, strict=True):
+        assert env is not None, cmd
+        assert env["GH_TOKEN"] == _PROFILE_TOKEN, cmd
+        assert "GITHUB_TOKEN" not in env, cmd
+        assert env["GH_CONFIG_DIR"] == str(redirected_xdg), cmd
+    # Only that gh subprocess saw the token: the process environment is unchanged.
+    assert os.environ["GH_TOKEN"] == "inherited-gh-token"
+    assert os.environ["GITHUB_TOKEN"] == "inherited-github-token"
+
+
+def test_pull_request_ref_runs_gh_with_the_profile_token(
+    tmp_path: Path, inherited_tokens: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    origin = _bare_origin(tmp_path)
+    gh = _TokenForkGh(
+        pr_view_stdout=json.dumps({"number": 7, "headRefName": "feat", "baseRefName": "main"})
+    )
+    monkeypatch.setattr(subprocess, "run", gh)
+    ref = workspace.pull_request_ref(
+        origin,
+        "https://github.com/acme/foo/pull/7",
+        repos_dir=tmp_path / "repos",
+        locks_dir=tmp_path / "locks",
+        identity=_token_identity("github.com/acme"),
+    )
+    assert ref.base_branch == "main"
+    assert gh.cmds("gh", "pr", "view")
+    for (cmd, _), env in zip(gh.calls, gh.envs, strict=True):
+        assert env is not None and env["GH_TOKEN"] == _PROFILE_TOKEN, cmd
+
+
+def test_cross_fork_gh_calls_against_the_parent_carry_the_fork_profile_token(
+    tmp_path: Path, inherited_tokens: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fork (target_repo) profile is the one that pushes, so it is also used against the
+    # parent: gh pr create --repo <parent> runs with the fork's token.
+    fork_ident = _token_identity("github.com/forker")
+    gh = _TokenForkGh()
+    monkeypatch.setattr(subprocess, "run", gh)
+    target = workspace.resolve_pr_target(FORK, identity=fork_ident)
+    assert target.repo == PARENT_SLUG
+    workspace.open_pull_request(
+        tmp_path,
+        head="task-1",
+        title="t",
+        body="b",
+        base="main",
+        target=target,
+        identity=fork_ident,
+    )
+    creates = [
+        (c, env)
+        for (c, _), env in zip(gh.calls, gh.envs, strict=True)
+        if c[:3] == list(("gh", "pr", "create"))
+    ]
+    assert len(creates) == 1
+    cmd, env = creates[0]
+    assert _flag_value(cmd, "--repo") == PARENT_SLUG
+    assert env is not None and env["GH_TOKEN"] == _PROFILE_TOKEN
+
+
+def test_an_enterprise_host_profile_sets_gh_enterprise_token_and_gh_host(
+    redirected_xdg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_ENTERPRISE_TOKEN", "inherited-enterprise-token")
+    ident = _token_identity("git.example.com/team", host="git.example.com")
+    env = workspace._gh_env(identity=ident)
+    assert env["GH_ENTERPRISE_TOKEN"] == _PROFILE_TOKEN
+    assert env["GH_HOST"] == "git.example.com"
+    assert "GITHUB_ENTERPRISE_TOKEN" not in env
+    assert env["GH_CONFIG_DIR"] == str(redirected_xdg)
+    assert os.environ["GITHUB_ENTERPRISE_TOKEN"] == "inherited-enterprise-token"
+
+
+def test_an_enterprise_cloud_ghe_com_profile_sets_gh_token_like_github_com(
+    redirected_xdg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "inherited-github-token")
+    ident = _token_identity("acme.ghe.com/team", host="acme.ghe.com")
+    env = workspace._gh_env(identity=ident)
+    assert env["GH_TOKEN"] == _PROFILE_TOKEN
+    assert "GITHUB_TOKEN" not in env
+    assert "GH_ENTERPRISE_TOKEN" not in env and "GH_HOST" not in env
+
+
+def test_without_an_identity_the_gh_env_passes_an_inherited_token_through(
+    redirected_xdg: Path, inherited_tokens: None
+) -> None:
+    for env in (workspace._gh_env(), workspace._gh_env(identity=None)):
+        assert env["GH_TOKEN"] == "inherited-gh-token"
+        assert env["GITHUB_TOKEN"] == "inherited-github-token"
+        assert env["GH_CONFIG_DIR"] == str(redirected_xdg)
+    # A profile that sets no token command leaves gh auth as it is too.
+    env = workspace._gh_env(identity=_identity("github.com/acme", "github.com", user_name="x"))
+    assert env["GH_TOKEN"] == "inherited-gh-token"
+
+
+@pytest.mark.parametrize(
+    ("command", "status"),
+    [
+        ("echo LEAKED-STDOUT; echo LEAKED-STDERR >&2; exit 7", "7"),
+        ("printf ''; echo LEAKED-STDERR >&2", None),
+    ],
+    ids=["non-zero-exit", "prints-nothing"],
+)
+def test_a_failing_token_command_names_the_profile_but_not_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, status: str | None
+) -> None:
+    ident = _identity("github.com/acme", "github.com", gh_token_command=command)
+    gh = _TokenForkGh()
+    monkeypatch.setattr(subprocess, "run", gh)
+    with pytest.raises((ValueError, workspace.GitError)) as info:
+        workspace._gh("pr", "view", "task-1", cwd=tmp_path, identity=ident)
+    message = str(info.value)
+    assert "github.com/acme" in message
+    if status is not None:
+        assert status in message
+    assert "LEAKED" not in message and "LEAKED" not in repr(info.value)
+    assert gh.calls == [], "gh must not run without the profile's token"
+
+
+# --- identity profiles: git transport -------------------------------------------------------------
+
+
+def _spy_git_env(monkeypatch: pytest.MonkeyPatch) -> list[tuple[list[str], dict[str, str] | None]]:
+    """Record every argv and ``env=`` ``workspace`` runs (still running it)."""
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+    real_run = subprocess.run
+
+    def spy(cmd: list[str], *a: object, **kw: object) -> object:
+        env = kw.get("env")
+        calls.append((list(cmd), None if env is None else dict(env)))  # type: ignore[call-overload]
+        return real_run(cmd, *a, **kw)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(workspace.subprocess, "run", spy)
+    return calls
+
+
+def _remote_calls(
+    calls: list[tuple[list[str], dict[str, str] | None]],
+) -> list[tuple[list[str], dict[str, str] | None]]:
+    """The network-facing git calls (the ones carrying the transport restriction)."""
+    return [(c, env) for c, env in calls if "protocol.allow=never" in c]
+
+
+def _verb(cmd: list[str]) -> str:
+    return next(a for a in cmd if a in {"clone", "fetch", "ls-remote", "push"})
+
+
+def test_every_remote_git_call_runs_with_the_profile_ssh_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    ident = _identity("github.com/acme", "github.com", ssh_key="~/keys/id_ed25519_acme")
+    expected = f"ssh -i {shlex.quote(str(home / 'keys' / 'id_ed25519_acme'))} -o IdentitiesOnly=yes"
+    origin = _bare_origin(tmp_path, branches=("release",))
+    repos, locks = tmp_path / "repos", tmp_path / "locks"
+    calls = _spy_git_env(monkeypatch)
+
+    assert workspace.remote_default_branch(origin, identity=ident) == "main"
+    # First sync clones; the second fetches and probes the non-default base with ls-remote.
+    workspace.sync_mirror(origin, repos_dir=repos, locks_dir=locks, identity=ident)
+    workspace.sync_mirror(origin, repos_dir=repos, locks_dir=locks, base="release", identity=ident)
+    session = workspace.open_work_session(
+        origin,
+        "task-9",
+        repos_dir=repos,
+        worktrees_dir=tmp_path / "worktrees",
+        locks_dir=locks,
+        state_db=tmp_path / "state" / "state.db",
+        identity=ident,
+    )
+    assert session.identity is ident
+    assert (
+        workspace.remote_branch_exists(session.worktree.mirror, "task-9", identity=ident) is False
+    )
+    (session.worktree.path / "widget.py").write_text("x = 1\n")
+    workspace.commit_all(session.worktree, "feat: widget")
+    workspace.push_session_branch(session.worktree, locks_dir=locks, identity=ident)
+
+    remote = _remote_calls(calls)
+    assert {_verb(c) for c, _ in remote} == {"clone", "fetch", "ls-remote", "push"}
+    for cmd, env in remote:
+        assert env is not None and env.get("GIT_SSH_COMMAND") == expected, cmd
+    assert "GIT_SSH_COMMAND" not in os.environ
+
+
+def test_create_worktree_runs_its_mirror_sync_with_the_profile_ssh_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    ident = _identity("github.com/acme", "github.com", ssh_command="ssh -F /dev/null -o Batch=yes")
+    origin = _bare_origin(tmp_path)
+    calls = _spy_git_env(monkeypatch)
+    workspace.create_worktree(
+        origin,
+        repos_dir=tmp_path / "repos",
+        worktrees_dir=tmp_path / "worktrees",
+        locks_dir=tmp_path / "locks",
+        identity=ident,
+    )
+    remote = _remote_calls(calls)
+    assert {_verb(c) for c, _ in remote} >= {"clone", "fetch"}
+    for cmd, env in remote:
+        # ssh_command is passed verbatim.
+        assert env is not None and env.get("GIT_SSH_COMMAND") == "ssh -F /dev/null -o Batch=yes", (
+            cmd
+        )
+
+
+@pytest.mark.parametrize("with_profile", [False, True], ids=["no-identity", "no-ssh-fields"])
+def test_remote_git_adds_no_ssh_command_without_an_ssh_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_profile: bool
+) -> None:
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    ident = _identity("github.com/acme", "github.com", user_name="x") if with_profile else None
+    origin = _bare_origin(tmp_path)
+    calls = _spy_git_env(monkeypatch)
+    workspace.sync_mirror(
+        origin, repos_dir=tmp_path / "repos", locks_dir=tmp_path / "locks", identity=ident
+    )
+    workspace.remote_default_branch(origin, identity=ident)
+    remote = _remote_calls(calls)
+    assert remote
+    for cmd, env in remote:
+        assert env is None or "GIT_SSH_COMMAND" not in env, cmd
+
+
+def test_a_failing_remote_git_call_does_not_reveal_the_ssh_key_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    expanded = str(home / "keys" / "id_secret_key")
+    ident = _identity("github.com/acme", "github.com", ssh_key="~/keys/id_secret_key")
+
+    real_run = subprocess.run
+
+    def failing_ssh(cmd: list[str], *a: object, **kw: object) -> object:
+        if "ls-remote" not in cmd:
+            return real_run(cmd, *a, **kw)  # type: ignore[call-overload]  # validate_branch
+        # What ssh prints for an unreadable key, surfaced through git's stderr.
+        raise subprocess.CalledProcessError(
+            128,
+            cmd,
+            output="",
+            stderr=(
+                f"Warning: Identity file {expanded} not accessible: No such file or directory.\n"
+                "fatal: Could not read from remote repository."
+            ),
+        )
+
+    monkeypatch.setattr(workspace.subprocess, "run", failing_ssh)
+    with pytest.raises(workspace.GitError) as info:
+        workspace.remote_branch_exists(tmp_path, "task-1", identity=ident)
+    for text in (str(info.value), repr(info.value)):
+        assert expanded not in text
+        assert "~/keys/id_secret_key" not in text
+        assert "id_secret_key" not in text
+
+
+# --- identity profiles: commit author and signing -------------------------------------------------
+
+
+def _signing_gitconfig(tmp_path: Path) -> tuple[Path, Path]:
+    """A host gitconfig that signs every commit (ssh format) through a fake ``ssh-keygen``.
+
+    Returns ``(gitconfig, record)``: the fake program writes the ``-f`` key it was asked to sign
+    with to ``record``, so a test sees which ``user.signingkey`` reached git.
+    """
+    record = tmp_path / "signed-with"
+    program = tmp_path / "fake-ssh-keygen"
+    program.write_text(
+        "#!/bin/sh\n"
+        'key=""; prev=""\n'
+        'for a in "$@"; do [ "$prev" = "-f" ] && key="$a"; prev="$a"; last="$a"; done\n'
+        f'echo "$key" > {shlex.quote(str(record))}\n'
+        'printf -- "-----BEGIN SSH SIGNATURE-----\\nAAAA\\n-----END SSH SIGNATURE-----\\n"'
+        ' > "$last.sig"\n'
+    )
+    program.chmod(0o755)
+    gitconfig = tmp_path / "signing.gitconfig"
+    gitconfig.write_text(
+        "[user]\n\tname = Operator Person\n\temail = operator@example.com\n"
+        f"\tsigningkey = {tmp_path / 'host-key'}\n"
+        "[gpg]\n\tformat = ssh\n"
+        f'[gpg "ssh"]\n\tprogram = {program}\n'
+        "[commit]\n\tgpgsign = true\n"
+    )
+    return gitconfig, record
+
+
+def test_commit_all_applies_the_profile_author_and_signing_key_under_host_signing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _session(tmp_path)
+    gitconfig, record = _signing_gitconfig(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    profile_key = tmp_path / "profile-key"
+    ident = _identity(
+        "github.com/acme",
+        "github.com",
+        user_name="Profile Person",
+        user_email="profile@example.com",
+        signing_key=str(profile_key),
+    )
+    (wt.path / "widget.py").write_text("x = 1\n")
+
+    workspace.commit_all(wt, "feat: add widget", identity=ident)
+
+    assert _log_field(wt.path, "%an") == "Profile Person"
+    assert _log_field(wt.path, "%ae") == "profile@example.com"
+    # The host's commit.gpgsign / gpg.format still apply; only the key is the profile's.
+    assert record.read_text().strip() == str(profile_key)
+    raw = subprocess.run(
+        ["git", "cat-file", "commit", "HEAD"], cwd=wt.path, capture_output=True, text=True
+    ).stdout
+    assert "gpgsig" in raw
+
+
+def test_commit_all_with_only_a_profile_email_keeps_the_host_name_and_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _session(tmp_path)
+    gitconfig, record = _signing_gitconfig(tmp_path)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    ident = _identity("github.com/acme", "github.com", user_email="profile@example.com")
+    (wt.path / "widget.py").write_text("x = 1\n")
+
+    assert workspace.commit_all_if_changed(wt, "feat: add widget", identity=ident) is True
+
+    assert _log_field(wt.path, "%an") == "Operator Person"
+    assert _log_field(wt.path, "%ae") == "profile@example.com"
+    assert record.read_text().strip() == str(tmp_path / "host-key")

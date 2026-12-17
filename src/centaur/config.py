@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import subprocess
 import tomllib
 from collections.abc import Mapping
@@ -931,10 +932,51 @@ class BuildenvConfig(BaseModel):
     npm_registry: str | None = Field(default=None, min_length=1)
 
 
+# An ``[identities."<key>"]`` key: a lowercase ``host`` or ``host/org``.
+_IDENTITY_KEY = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9._][a-z0-9._-]*)?")
+
+
+class IdentityProfile(BaseModel):
+    """One ``[identities."<host>[/<org>]"]`` table: the GitHub identity used for matching repos.
+
+    Every field is optional; an unset one keeps today's behaviour. ``gh_token_command`` (run in the
+    parent per ``gh`` call, like ``api_key_command``) supplies ``GH_TOKEN``; ``ssh_key`` or
+    ``ssh_command`` (mutually exclusive) set ``GIT_SSH_COMMAND`` for network git calls;
+    ``user_name``, ``user_email`` and ``signing_key`` override the parent commit's author and
+    signing key (the host's ``gpg.format`` and ``commit.gpgsign`` still apply).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    gh_token_command: str | None = Field(default=None, min_length=1)
+    ssh_key: str | None = Field(default=None, min_length=1)
+    ssh_command: str | None = Field(default=None, min_length=1)
+    user_name: str | None = Field(default=None, min_length=1)
+    user_email: str | None = Field(default=None, min_length=1)
+    signing_key: str | None = Field(default=None, min_length=1)
+
+    @field_validator("*")
+    @classmethod
+    def _not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _one_ssh_source(self) -> IdentityProfile:
+        if self.ssh_key is not None and self.ssh_command is not None:
+            raise ValueError("set ssh_key or ssh_command, not both")
+        return self
+
+    def set_fields(self) -> tuple[str, ...]:
+        """The names of the fields this profile sets, in declaration order."""
+        return tuple(name for name in type(self).model_fields if getattr(self, name) is not None)
+
+
 class ServerSettings(BaseModel):
     """Everything this server reads from the centaur config document (flat, centaur-specific)."""
 
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(extra="ignore")
 
     llm: LLMConfig = Field(default_factory=LLMConfig)
     plan: PlanConfig = Field(default_factory=PlanConfig)
@@ -962,6 +1004,23 @@ class ServerSettings(BaseModel):
     # Recorded as the plan author in the stored plan's metadata.
     author: str = Field(default="centaur", min_length=1, max_length=128)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
+    # Per-repo GitHub identities keyed "<host>/<org>" or "<host>" (a host-wide default), matched
+    # case-insensitively against a task's target_repo. Empty: every git and gh call uses the
+    # inherited environment, gh's active account, ~/.ssh/config and the global gitconfig.
+    identities: dict[str, IdentityProfile] = Field(default_factory=dict)
+
+    @field_validator("identities")
+    @classmethod
+    def _identity_keys(cls, value: dict[str, IdentityProfile]) -> dict[str, IdentityProfile]:
+        keys: dict[str, IdentityProfile] = {}
+        for key, profile in value.items():
+            lowered = key.lower()
+            if not _IDENTITY_KEY.fullmatch(lowered):
+                raise ValueError(f"identity key {key!r} must be '<host>' or '<host>/<org>'")
+            if lowered in keys:
+                raise ValueError(f"identity key {key!r} collides with another (case-insensitive)")
+            keys[lowered] = profile
+        return keys
 
 
 @dataclass(frozen=True)
@@ -1000,6 +1059,10 @@ class Settings:
     @property
     def buildenv(self) -> BuildenvConfig:
         return self.server.buildenv
+
+    @property
+    def identities(self) -> dict[str, IdentityProfile]:
+        return self.server.identities
 
     def _agent_config(self, agent: AgentName) -> tuple[str, str, ModelConfig, ModelConfig]:
         """``(table, sub_name, defaults, override)`` for ``agent``.
@@ -1296,7 +1359,7 @@ class Settings:
             raise ConfigError(f"unknown model provider {provider!r}")
         command = self.llm.key_command(provider)
         if command is not None:
-            return _run_api_key_command(command)
+            return run_secret_command(command, label=f"api_key_command ({command})")
         value = os.environ.get(var, "").strip()
         if not value:
             raise SecretNotFoundError(f"model API key for {provider} not found: set {var}")
@@ -1314,15 +1377,19 @@ class Settings:
         return _PROVIDER_SECRETS[provider]
 
 
-# Wall-clock cap on an ``api_key_command`` (a credential helper that hangs must not hang a tool).
-_API_KEY_COMMAND_TIMEOUT = 60.0
+# Wall-clock cap on a secret command (a credential helper that hangs must not hang a tool).
+_SECRET_COMMAND_TIMEOUT = 60.0
 
 
-def _run_api_key_command(command: str) -> str:
-    """Run the operator's key helper in the parent; its stripped stdout is the key.
+def run_secret_command(command: str, *, label: str) -> str:
+    """Run the operator's secret helper in the parent; its stripped stdout is the secret.
+
+    Used for ``api_key_command`` and an identity's ``gh_token_command``. A non-zero exit, timeout,
+    launch failure or empty output raises :class:`SecretNotFoundError` naming ``label`` (and the
+    exit status), never the command's output.
 
     ``shell=True`` is deliberate and safe here: ``command`` is a static string the operator wrote
-    in their OWN ``[llm.<provider>].api_key_command`` config, run in the UNSANDBOXED parent as the
+    in their OWN config, run in the UNSANDBOXED parent as the
     operator, at the same trust level as their shell. No untrusted or remote input ever reaches it
     (it is never built from a model, a payload, or any network data), so there is no
     command-injection boundary to cross. The shell is intended: a credential helper is commonly a
@@ -1337,23 +1404,19 @@ def _run_api_key_command(command: str) -> str:
             shell=True,
             capture_output=True,
             text=True,
-            timeout=_API_KEY_COMMAND_TIMEOUT,
+            timeout=_SECRET_COMMAND_TIMEOUT,
             check=False,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise SecretNotFoundError(
-            f"api_key_command timed out after {_API_KEY_COMMAND_TIMEOUT:g}s: {command}"
-        ) from exc
+    except subprocess.TimeoutExpired:
+        raise SecretNotFoundError(f"{label} timed out after {_SECRET_COMMAND_TIMEOUT:g}s") from None
     except OSError as exc:
-        raise SecretNotFoundError(
-            f"api_key_command could not run ({type(exc).__name__}): {command}"
-        ) from exc
+        raise SecretNotFoundError(f"{label} could not run ({type(exc).__name__})") from None
     if proc.returncode != 0:
-        raise SecretNotFoundError(f"api_key_command failed (exit {proc.returncode}): {command}")
-    key = proc.stdout.strip()
-    if not key:
-        raise SecretNotFoundError(f"api_key_command printed no key: {command}")
-    return key
+        raise SecretNotFoundError(f"{label} failed (exit {proc.returncode})")
+    secret = proc.stdout.strip()
+    if not secret:
+        raise SecretNotFoundError(f"{label} printed nothing")
+    return secret
 
 
 def default_config_path(env: Mapping[str, str] | None = None) -> Path:

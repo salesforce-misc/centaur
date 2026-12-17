@@ -111,7 +111,12 @@ async def _land(
     title = _pr_title(inputs, stored)
 
     # Commit any outstanding change (implement may already have committed; a no-op is fine).
-    committed = await asyncio.to_thread(workspace.commit_all_if_changed, session.worktree, title)
+    # Every commit, push and gh call below runs as the task's identity (the target_repo's profile,
+    # also against a fork's parent).
+    identity = session.identity
+    committed = await asyncio.to_thread(
+        workspace.commit_all_if_changed, session.worktree, title, identity=identity
+    )
 
     # Nothing to land if the branch has no commits beyond the base and nothing was committed now.
     base_sha = session.manifest.base_sha
@@ -127,18 +132,26 @@ async def _land(
     # the PR title, not the branch.
     worktree = session.worktree
     await asyncio.to_thread(
-        workspace.push_session_branch, worktree, locks_dir=deps.settings.state_dir / "locks"
+        workspace.push_session_branch,
+        worktree,
+        locks_dir=deps.settings.state_dir / "locks",
+        identity=identity,
     )
     # One fork detection per land (never raises; falls back to within-origin), reused below.
     manifest = session.manifest
     target = await asyncio.to_thread(
-        workspace.resolve_pr_target, manifest.target_repo, override=manifest.pr_base_repo
+        workspace.resolve_pr_target,
+        manifest.target_repo,
+        override=manifest.pr_base_repo,
+        identity=identity,
     )
     # The PR base is the manifest's pinned target_branch (open_work_session always pins one). Only
     # an unpinned manifest falls back: to the parent's default branch when the PR targets a parent,
     # else to the fork origin mirror's default.
     base = manifest.target_branch or (
-        await asyncio.to_thread(workspace.remote_default_branch, target.parent_remote)
+        await asyncio.to_thread(
+            workspace.remote_default_branch, target.parent_remote, identity=identity
+        )
         if target.repo
         else await asyncio.to_thread(workspace.default_branch, worktree.mirror)
     )
@@ -154,6 +167,7 @@ async def _land(
         body=body,
         base=base,
         target=target,
+        identity=identity,
     )
 
     pushed_sha = await asyncio.to_thread(workspace.session_head_sha, worktree)

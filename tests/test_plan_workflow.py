@@ -178,7 +178,7 @@ def patched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object
     monkeypatch.setattr(workspace, "create_worktree", fake_create_worktree)
     monkeypatch.setattr(workspace, "remove_worktree", lambda wt: removed.append(wt.path))
     monkeypatch.setattr(workspace, "default_branch", lambda mirror: "main")
-    monkeypatch.setattr(workspace, "remote_default_branch", lambda remote: "main")
+    monkeypatch.setattr(workspace, "remote_default_branch", lambda remote, **_kw: "main")
     monkeypatch.setattr(workspace, "commit_all", lambda p, m: commits.append(m))
     monkeypatch.setattr(
         workspace, "push_session_branch", lambda wt: pushes.append(wt.branch), raising=False
@@ -1385,6 +1385,29 @@ async def test_context_checkouts_resolve_bare_references_to_ssh(
     settings = _settings(tmp_path, context_repos=["github.com/acme/brain"])
     await _run(settings, _draft_state(), FakeRunner())
     assert [(r, k.get("shallow")) for r, k in seen] == [("git@github.com:acme/brain.git", True)]
+
+
+async def test_context_checkouts_use_their_own_identity_profile_for_transport(
+    tmp_path: Path, patched: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from centaur.config import IdentityProfile
+
+    seen: dict[str, workspace.Identity | None] = {}
+    fake_create = workspace.create_worktree
+
+    def create(remote: str, **kwargs: Any) -> Worktree:
+        if remote != TARGET_REPO:
+            seen[remote] = kwargs.get("identity")
+        return fake_create(remote, **kwargs)
+
+    monkeypatch.setattr(workspace, "create_worktree", create)
+    monkeypatch.setattr(workspace, "_ssh_hostname", lambda alias: alias)  # no ssh -G
+    settings = _settings(tmp_path, context_repos=["github.com/acme/brain", "github.com/x/y"])
+    settings.server.identities = {"github.com/acme": IdentityProfile(ssh_key="~/.ssh/id_acme")}
+    await _run(settings, _draft_state(), FakeRunner())
+    acme = seen["git@github.com:acme/brain.git"]
+    assert acme is not None and acme.key == "github.com/acme"
+    assert seen["git@github.com:x/y.git"] is None
 
 
 async def test_api_key_command_resolves_parent_side_and_never_crosses(
