@@ -139,7 +139,7 @@
     }
   ]
 
-  // A roving tab stop keeps the keyboard order short in the two long lists.
+  // A roving tab stop keeps each tab list to one stop in the keyboard order.
   function tabs(list, panel, labels, render) {
     const buttons = labels.map((label, i) => {
       const button = document.createElement("button")
@@ -228,6 +228,51 @@
       </ol>`
   })
   toolSelect.onchange = () => openTool(toolSelect.selectedIndex)
+
+  // This is an illustrated example. Each tool link opens its entry on this page.
+  const stages = [
+    {
+      name: "Plan", client: "Claude Code", tool: "plan",
+      title: "Start with a request",
+      text: "Ask Claude Code to create CLI-42 and plan the new flag. Once the plan is approved, close the chat. centaur keeps the requirements and plan."
+    },
+    {
+      name: "Build", client: "Codex", tool: "implement",
+      title: "Pick up the approved plan",
+      text: "Tell Codex to implement CLI-42. centaur loads the plan, writes the code and tests, and commits the change on a local branch."
+    },
+    {
+      name: "Verify", client: "MCP script", tool: "verify",
+      title: "Let a script check the work",
+      text: "Your script asks centaur to verify CLI-42 against the requirements. If the verdict isn’t a pass, the script stops and shows you what to take back to Codex."
+    },
+    {
+      name: "Land", client: "Claude Code", tool: "land",
+      title: "Review the result and open a PR",
+      text: "Back in Claude Code, ask for the latest verdict and review the diff. When you’re ready, ask it to land CLI-42. centaur pushes the branch and opens a pull request."
+    }
+  ]
+  const handoffPanel = $("handoff-panel")
+  const showStage = tabs($("handoff-tabs"), handoffPanel,
+    stages.map(s => `<strong>${s.name}</strong><span>${s.client}</span>`),
+    i => {
+      const stage = stages[i]
+      const last = i === stages.length - 1
+      $("handoff-art").dataset.stage = i
+      handoffPanel.innerHTML = `
+        <div>
+          <h3>${stage.title}</h3>
+          <p>${stage.text}</p>
+          <a class="source" href="#tools"><code>centaur_${stage.tool}</code> ${icon("arrow")}</a>
+        </div>
+        <button type="button" class="next">${last ? "Start over" : "Next step"} ${icon("arrow")}</button>`
+      handoffPanel.querySelector("a").onclick = () => {
+        openTool(tools.findIndex(tool => tool.id === stage.tool))
+      }
+      handoffPanel.querySelector("button").onclick = () => showStage(last ? 0 : i + 1, true)
+    }
+  )
+  document.querySelector(".handoff").hidden = false
 
   $("sqlite").innerHTML = codeBlock("Terminal", 'sqlite3 -readonly -header -column \\\n  "${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" \\\n  \'SELECT tool, manifest_id AS task, status, duration_ms\n   FROM toollog ORDER BY id DESC LIMIT 10;\'')
   const compose = `services:

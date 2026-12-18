@@ -81,7 +81,7 @@ code {font: .86em/1.45 var(--mono); letter-spacing: -.025em}
 #theme-toggle {display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair)}
 #theme-toggle:hover {color: var(--rust); border-color: currentColor; background: var(--wash)}
 .wordmark {letter-spacing: -.063em; line-height: 1; font-size: 1.85rem; font-weight: 750; color: var(--ink)}
-nav {gap: clamp(1.1rem, 2.6vw, 2.75rem)}
+nav {gap: clamp(15px, 6vw - 51px, 34px)}
 nav a, .repo-link {font-size: .93rem; font-weight: 550; letter-spacing: -.012em}
 nav a[aria-current] {color: var(--rust)}
 .repo-link {gap: 9px; font-weight: 650}
@@ -118,7 +118,14 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
   mask-image: radial-gradient(ellipse, #000 12%, transparent 73%);
 }
 .section {border-top: 1px solid var(--hair); padding: clamp(68px, 6.3vw, 102px) 0}
-.quickstart, .architecture, .observability {background: var(--wash)}
+.quickstart, .architecture, .observability, .faq {background: var(--wash)}
+.benefits {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.5%; margin-block: 0; padding-block: 34px;
+  border-top: 1px solid var(--hair);
+}
+.benefits dt {display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; letter-spacing: -.025em}
+.benefits .icon {color: var(--rust); stroke-width: 1.7}
+.benefits dd {margin: 8px 0 0; font-size: .94rem; line-height: 1.5; color: var(--ink-2); text-wrap: pretty}
 .section>.shell {position: relative}
 .section>.shell:before, .section>.shell:after {
   content: ""; position: absolute; top: calc(-1 * clamp(68px, 6.3vw, 102px) - 7px);
@@ -131,6 +138,40 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 .section-id {margin-bottom: 24px; gap: 14px; color: #504e46}
 .section-id span {color: var(--rust); font-weight: 600; display: inline-flex; gap: 13px; align-items: center}
 .section-id span::after {content: ""; width: 33px; height: 1px; background: var(--orange)}
+.workflow .section-summary {max-width: 44em}
+.handoff {margin-top: 34px}
+.handoff-view {overflow: hidden; display: flex; justify-content: center}
+#handoff-art {flex: none; width: 100%}
+#handoff-art > svg {display: block; width: 100%; height: auto}
+#handoff-art .handoff-ticket {transform-box: view-box; transform: translateX(0)}
+#handoff-art[data-stage="1"] .handoff-ticket {transform: translateX(25%)}
+#handoff-art[data-stage="2"] .handoff-ticket {transform: translateX(50%)}
+#handoff-art[data-stage="3"] .handoff-ticket {transform: translateX(75%)}
+#handoff-art[data-stage="0"] .signal-0,
+#handoff-art[data-stage="1"] .signal-1,
+#handoff-art[data-stage="2"] .signal-2,
+#handoff-art[data-stage="3"] .signal-3 {--lamp: var(--art-accent)}
+@media (prefers-reduced-motion: no-preference) {
+  #handoff-art, #handoff-art .handoff-ticket {transition: transform .5s cubic-bezier(.2,.72,.25,1)}
+}
+#handoff-tabs {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))}
+#handoff-tabs button {position: relative; padding: 12px 2px 17px; border-bottom: 1px solid var(--hair)}
+#handoff-tabs button::before {content: ""; position: absolute; inset: auto 0 100%; aspect-ratio: 280 / 238}
+#handoff-tabs strong {display: block; font-size: 1.23rem; letter-spacing: -.025em}
+#handoff-tabs span {display: block; font-size: .97rem; color: var(--ink-2)}
+#handoff-tabs button:hover strong, #handoff-tabs [aria-selected=true] strong {color: var(--rust)}
+#handoff-tabs [aria-selected=true] {border-color: var(--orange); box-shadow: inset 0 -2px var(--orange)}
+#handoff-panel {
+  display: flex; align-items: center; justify-content: space-between; gap: 32px;
+  padding: 26px 32px; background: var(--wash); border-radius: 0 0 8px 8px;
+}
+#handoff-panel h3 {font-size: 1.25rem}
+#handoff-panel p {margin-block: 6px; font-size: 1rem; max-width: 47em}
+#handoff-panel .source {color: var(--rust); gap: 5px}
+#handoff-panel .source code {font-size: .86rem}
+#handoff-panel .source:hover {color: var(--ink)}
+#handoff-panel .source .icon {transform: rotate(90deg)}
+#handoff-panel .next {flex: none}
 .quickstart {padding-top: clamp(54px, 4.6vw, 76px)}
 .quickstart>.shell::before, .quickstart>.shell::after {top: calc(-1 * clamp(54px, 4.6vw, 76px) - 7px)}
 .quick-grid {display: grid; grid-template-columns: .78fr 1.22fr; gap: 6%; align-items: start}
@@ -176,7 +217,8 @@ pre code {font: inherit}
 .tool-rail {border-right: 1px solid var(--hair); padding: 24px 22px 24px 0}
 .tool-tabs {display: grid}
 .tool-tabs button {font: .885rem/1.5 var(--mono); letter-spacing: -.03em; padding: 13px; border-radius: 4px}
-.section-summary code {white-space: nowrap}
+.tools .section-summary {max-width: 50em}
+.example-note {margin-top: 12px; font-size: .96rem}
 .tool-tabs button[aria-selected=true] {background: #ffe3d1; color: #932a04}
 .tool-tabs button:hover:not([aria-selected=true]) {background: var(--wash)}
 .tool-tabs button:focus-visible {position: relative; z-index: 2; outline-offset: 0}
@@ -240,6 +282,12 @@ details p {margin: 0 0 12px}
 .toolchains tbody th {font-weight: 650}
 .toolchains td, .toolchains table+p {font-size: 1rem}
 .toolchains td:last-child, .toolchains table+p {color: var(--ink-2); text-wrap: pretty; line-height: 1.5}
+.faq-grid {display: grid; grid-template-columns: 32% 62%; justify-content: space-between}
+.faq details {margin: 0; border-bottom: 0}
+.faq details:last-child {border-bottom: 1px solid var(--hair)}
+.faq summary {font-size: 1.12rem; letter-spacing: -.02em; padding-block: 19px}
+.faq summary .icon {color: var(--rust)}
+.faq details p {font-size: 1rem; margin: -3px 0 22px; max-width: 40em}
 footer {border-top: 1px solid var(--hair)}
 footer>.shell {padding-block: 32px; gap: 32px}
 footer .wordmark {font-size: 24px; margin-right: auto}
@@ -263,7 +311,6 @@ footer .icon {width: 14px}
 @media (max-width: 1140px) {
   .overline .open-source {display: none}
   .shell {width: 90%}
-  nav {gap: 21px}
   .hero {padding-block: 57px 65px}
   .factory::before {right: -5%; left: -5%}
   h1 {font-size: 6.47vw}
@@ -274,20 +321,19 @@ footer .icon {width: 14px}
   .tool-tabs button {font-size: .825rem; padding-inline: 10px}
   .stations b {font-size: 16px}
 }
-@media (min-width: 961px) and (max-width: 1100px) {
-  nav {gap: 16px}
-  nav a {font-size: .87rem}
-  .mast-actions {gap: 12px}
-}
-@media (max-width: 960px) {
+@media (max-width: 1100px) {
   :root {--mast: 70px}
   .mast-inner {gap: 20px}
   .wordmark {font-size: 26px}
   .menu {display: flex; align-items: center; justify-content: center; width: 34px; height: 42px; font-size: 20px}
   .mast-actions {gap: 15px}
-  nav {display: none; background: var(--paper); position: absolute; inset: 100% 0 auto; border-bottom: 1px solid var(--hair); padding: 14px 5% 24px}
+  nav {display: none; background: var(--paper); position: absolute; inset: 100% 0 auto; border-bottom: 1px solid var(--hair); padding: 14px 5% 24px; max-height: calc(100dvh - var(--mast)); overflow: auto}
   nav.open {display: grid; gap: 0}
   nav a {border-top: 1px solid var(--hair); padding-block: 12px; font-size: 1rem}
+  .benefits {grid-template-columns: repeat(2, 1fr); gap: 24px 7%}
+  .faq-grid {grid-template-columns: 35% 62%}
+}
+@media (max-width: 960px) {
   .intro p {font-size: 16px}
   .actions {gap: 9px; margin-top: 25px}
   .actions>* {height: 49px; font-size: 14px; gap: 7px; padding: 0 14px}
@@ -326,7 +372,15 @@ footer .icon {width: 14px}
   .section>.shell:before, .section>.shell:after {top: -60px}
   .section-id {margin-bottom: 21px}
   h2 {font-size: clamp(43px, 8.2vw, 59px)}
-  .quick-grid, .split, .split.reverse {display: block}
+  .quick-grid, .split, .split.reverse, .faq-grid {display: block}
+  .faq h2 {margin-bottom: 24px}
+  .faq summary {font-size: 1rem; padding-block: 16px}
+  .benefits {gap: 20px 5%; padding-block: 25px}
+  .benefits dt {font-size: 16px; gap: 6px}
+  .benefits dd {margin-top: 4px; font-size: .875rem}
+  #handoff-panel {padding: 20px; gap: 16px}
+  #handoff-tabs strong {font-size: 1.05rem}
+  #handoff-tabs span {font-size: .88rem}
   .model-options {grid-template-columns: 1fr; margin-top: 24px; padding-top: 18px; gap: 16px}
   .model-options dd {margin-top: 2px}
   .toolchains table {margin-top: 22px; border-top: 1px solid var(--hair)}
@@ -361,6 +415,18 @@ footer .icon {width: 14px}
   footer a {font-size: 13px}
 }
 @media (max-width: 580px) {
+  .handoff {margin-top: 22px}
+  #handoff-art {width: 210%; transform: translateX(37.5%)}
+  #handoff-art[data-stage="1"] {transform: translateX(12.5%)}
+  #handoff-art[data-stage="2"] {transform: translateX(-12.5%)}
+  #handoff-art[data-stage="3"] {transform: translateX(-37.5%)}
+  .handoff-view {mask-image: linear-gradient(90deg, transparent, #000 20% 80%, transparent)}
+  #handoff-tabs button::before {display: none}
+  #handoff-tabs button {padding-block: 12px}
+  #handoff-tabs strong {font-size: 1rem}
+  #handoff-tabs span {font-size: clamp(.68rem, 3vw, .85rem); letter-spacing: -.025em}
+  #handoff-panel {display: grid; padding: 17px}
+  #handoff-panel p, .faq details p {font-size: .94rem}
   .mast-inner, .mast-actions {gap: 11px}
   #theme-toggle {width: 36px; height: 36px}
   .repo-link {font-size: 14px}
@@ -387,6 +453,7 @@ footer .icon {width: 14px}
   footer .shell {justify-content: space-between}
 }
 @media (max-width: 380px) {
+  .benefits .icon {display: none}
   .overline {gap: 7px; font-size: 10px; letter-spacing: .055em}
   .repo-link {justify-content: center; width: 36px; height: 36px}
   .repo-link span {display: none}

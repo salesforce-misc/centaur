@@ -46,12 +46,14 @@
     <div class="shell mast-inner">
       <a class="wordmark" href="#top" aria-label="centaur home">centaur</a>
       <nav aria-label="Main" id="navigation">
+        <a href="#workflow">Workflow</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#tools">MCP tools</a>
         <a href="#architecture">Architecture</a>
         <a href="#security">Security</a>
         <a href="#observability">Observability</a>
         <a href="#toolchains">Toolchains</a>
+        <a href="#faq">FAQ</a>
       </nav>
       <div class="mast-actions">
         <a class="repo-link" href="https://github.com/salesforce-misc/centaur" aria-label="GitHub"><svg class="icon"><use href="#github"/></svg><span>GitHub</span><svg class="icon"><use href="#external"/></svg></a>
@@ -76,9 +78,42 @@
       </div>
     </section>
 
+    <dl class="benefits shell" aria-label="Why use centaur">
+      <div>
+        <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10M6 8l3 2-3 2m6 0h4"/></svg>Local control</dt>
+        <dd>Run workflows on your machine with your repositories and tools.</dd>
+      </div>
+      <div>
+        <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m4 4-4 4M21 17H4l4 4m-4-4 4-4"/></svg>Portability</dt>
+        <dd>Take the same workflow from one coding agent to another.</dd>
+      </div>
+      <div>
+        <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Cost control</dt>
+        <dd>Pick a model for each role and limit requests per agent turn.</dd>
+      </div>
+      <div>
+        <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8m7-11v5l3 2"/></svg>Continuity</dt>
+        <dd>Open a fresh chat and recover the plan and progress with one task ID.</dd>
+      </div>
+    </dl>
+
+    <section class="section workflow" id="workflow">
+      <div class="shell">
+        <div class="section-id"><span>01</span> Example workflow</div>
+        <h2>Keep the workflow. <em>Swap the harness.</em></h2>
+        <p class="section-summary">Follow one task, <code>CLI-42</code>, from request to pull request as you add a <code>--json</code> flag to a Python weather CLI. All three clients use the same local task records. Each chat stays with its client.</p>
+        <div class="handoff" hidden>
+          <div class="handoff-view"><div id="handoff-art" data-stage="0" aria-hidden="true"></div></div>
+          <div id="handoff-tabs" role="tablist" aria-label="Explore the stages of CLI-42"></div>
+          <div id="handoff-panel" role="tabpanel" tabindex="0"></div>
+        </div>
+        <noscript>Plan in Claude Code, implement in Codex, verify with a script and return to Claude Code to open the pull request.</noscript>
+      </div>
+    </section>
+
     <section class="section quickstart" id="quickstart">
       <div class="shell">
-        <div class="section-id"><span>01</span> Getting started</div>
+        <div class="section-id"><span>02</span> Getting started</div>
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
@@ -107,9 +142,10 @@
 
     <section class="section tools" id="tools">
       <div class="shell">
-        <div class="section-id"><span>02</span> MCP tools</div>
+        <div class="section-id"><span>03</span> MCP tools</div>
         <h2>Working with centaur</h2>
-        <p class="section-summary">The example task <code>CLI-42</code> adds a <code>--json</code> flag to a Python weather CLI. Try it with your own repo and a fresh task ID.</p>
+        <p class="section-summary"><strong>Intake is up to your team.</strong> There’s no intake tool in centaur by design. Ask your coding harness to turn an issue from your tracker, a TODO, a chat message or any other brief into a task with <code>centaur_manifest_create</code>.</p>
+        <p class="example-note">These prompts follow <a href="#workflow">the CLI-42 example</a>. Use your own repository and a fresh task ID when you try them.</p>
         <div class="tool-grid">
           <div class="tool-rail">
             <div class="tool-tabs" id="tool-tabs" role="tablist" aria-label="centaur MCP tools" aria-orientation="vertical"></div>
@@ -129,7 +165,7 @@
     <section class="section chapter architecture" id="architecture">
       <div class="shell split">
         <div class="chapter-text">
-          <div class="section-id"><span>03</span> Architecture</div>
+          <div class="section-id"><span>04</span> Architecture</div>
           <h2>A harness within <br>the <em>harness.</em></h2>
           <p>centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
           <ol class="key">
@@ -148,7 +184,7 @@
     <section class="section chapter security" id="security">
       <div class="shell split reverse">
         <div class="chapter-text">
-          <div class="section-id"><span>04</span> Security</div>
+          <div class="section-id"><span>05</span> Security</div>
           <h2>Limits the kernel <br>can <em>enforce.</em></h2>
           <p>Each agent turn gets a fresh sandbox. centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
           <ol class="key">
@@ -164,7 +200,7 @@
     <section class="section chapter observability" id="observability">
       <div class="shell split">
         <div class="chapter-text">
-          <div class="section-id"><span>05</span> Observability</div>
+          <div class="section-id"><span>06</span> Observability</div>
           <h2>See what <em>ran.</em></h2>
           <p>Check where a task stalled, how long a tool ran or how many tokens an agent used.</p>
           <h3>SQLite <small>Built in</small></h3>
@@ -192,7 +228,7 @@
     </section>
     <section class="section toolchains" id="toolchains">
       <div class="shell">
-        <div class="section-id"><span>06</span> Build environment</div>
+        <div class="section-id"><span>07</span> Build environment</div>
         <h2>Supported <em>toolchains.</em></h2>
         <p class="section-summary">centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
         <table>
@@ -223,6 +259,44 @@
           </tbody>
         </table>
         <p>Allow package hosts in <code>[sandbox.implement]</code> for both builds and verification. <a href="https://github.com/salesforce-misc/centaur#private-registries">Configure private registries</a></p>
+      </div>
+    </section>
+    <section class="section faq" id="faq">
+      <div class="shell">
+        <div class="section-id"><span>08</span> FAQ</div>
+        <div class="faq-grid">
+          <h2>Common <em>questions.</em></h2>
+          <div>
+            <details>
+              <summary>Does my source code leave my machine?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>It can. The checkout and task records live locally. Hosted models can receive code in their prompts, and landing pushes changes to your Git remote. Your coding client also has its own data settings.</p>
+            </details>
+            <details>
+              <summary>Can centaur push without asking me first?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>Yes. Only <code>centaur_land</code> pushes. It can commit pending edits and push without a separate confirmation or a passing verification. To require approval, have your client or script ask before calling it.</p>
+            </details>
+            <details>
+              <summary>Can I use private package registries?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>Yes. Allow the registry hosts and configure credentials on your machine. The proxy adds supported credentials to matching download requests. See <a href="https://github.com/salesforce-misc/centaur#private-registries">private registry setup</a> for each package manager.</p>
+            </details>
+            <details>
+              <summary>Can I use local models for every agent?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>Yes. Point gateway mode at a local OpenAI-compatible chat server, set the gateway key and choose models the server provides. For localhost, add the server’s port to <code>loopback_ports</code> under <code>[sandbox]</code>. Configure your coding client separately.</p>
+            </details>
+            <details>
+              <summary>What happens if a task fails halfway through?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>Use <code>centaur_manifest_get</code> with the task ID to inspect the saved plan, progress and last error. Check the working tree, fix the cause and retry the affected step. An interrupted model call starts over.</p>
+            </details>
+            <details>
+              <summary>Why use centaur if I already have skills and subagents?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>Skills are a good fit for team instructions. centaur handles repeatable steps like checking plan approval, isolating work and recording results. Those checks and records stay in place when you change clients.</p>
+            </details>
+            <details>
+              <summary>Do I need a coding harness?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>No. A script can launch <code>centaur mcp</code> over stdio and call the same tools with an MCP client. Your code decides the order, when to stop and whether to open a pull request.</p>
+            </details>
+          </div>
+        </div>
       </div>
     </section>
   </main>

@@ -14,8 +14,8 @@
   const number = (x, y, n) => dot(x, y, 17, ink) +
     `<text x="${x}" y="${y + 5}" text-anchor="middle" class="badge" stroke="none">0${n}</text>`
 
-  function figure(id, height, art) {
-    document.getElementById(id).innerHTML = `<svg viewBox="0 0 580 ${height}" aria-hidden="true"
+  function figure(id, height, art, width=580) {
+    document.getElementById(id).innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true"
       fill="none" stroke="${ink}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
       <defs>
         <pattern id="hatch-${id}" patternUnits="userSpaceOnUse" width="5" height="5">
@@ -51,6 +51,52 @@
   function cable(d, live=true) {
     return path(d, "none", 8) + path(d, "none", 4.6, live ? orange : paper)
   }
+
+  // Each stop is one quarter of the viewBox. Only the ticket travels between them.
+  const stop = i => 140 + 280*i
+  const metal = "var(--art-metal)"
+  const stations = ["document","code","check","branch"].map((icon,i) =>
+    move(stop(i),0,
+      cable("M-52 116H-76Q-92 116-92 132V167",false) +
+      cable("M-44 127H-69Q-80 127-80 138V167",false) +
+      path("M-99 147H-73V154H-99Z",shade) + dot(-86,150.5,1.4) +
+      path("M-44 120H44V172H-44Z", "url(#hatch-handoff-art)") +
+      path("M68 118H85V162H68Z",shade) +
+      path("M85 118L94 113V162H85Z","url(#hatch-handoff-art)") +
+      path("M68 118L77 113H94L85 118Z",paper) +
+      path("M78 115V92H84V115Z",metal) +
+      `<g class="signal-${i}">${path("M71 94V81a10 10 0 0 1 20 0V94Z","var(--lamp, var(--art-shade))",2)}</g>` +
+      path("M69 94H93V100H69ZM76 79V86",paper,2) +
+      machine(icon,"handoff-"+i,0,109,1.24)))
+    .join("")
+
+  const roller = path("M0 0L18-27Q24-31 29-27L11 0Z",shade,1.25) +
+    path("M4-1L21-26","none",2.6,paper) + path("M9-1L26-26","none",1,metal)
+  const track =
+    repeat(4,i=>move(stop(i),207,repeat(2,j=>move(j*124 - 62,0,
+      path("M-10 0H10V18H-10Z",shade) + path("M10 0H16V14L10 18Z",ink) +
+      path("M-15 17H15V22H-15Z",paper) + dot(0,11,1.8))))) +
+    path("M32 182L50 155H1087Q1107 156 1098 177L1080 204H32Z",ink,2) +
+    path("M42 162L50 152H1080L1091 161Z",paper) +
+    repeat(76,i=>move(24+i*14,188,roller)) +
+    path("M34 186H1072A13 13 0 0 1 1072 212H34A13 13 0 0 1 34 186Z",shade,2) +
+    path("M40 190H1066M40 208H1066","none",1) +
+    repeat(2,i=>move(34 + i*1038,199,dot(0,0,11,paper)+dot(0,0,6,ink)+dot(0,0,3,orange))) +
+    repeat(4,i=>move(stop(i),199,
+      path("M-74-6H74V6H-74Z",paper) + repeat(8,j=>dot(j*19-66.5,0,1.9,metal)))) +
+    repeat(3,i=>move(280 + i*280,199,
+      path("M-31-8H31V8H-31Z",ink) +
+      repeat(3,j=>path(`M${j*15-19} -5l5 5-5 5`,"none",3,orange))))
+
+  const ticket = `<g class="handoff-ticket">` + move(stop(0),175,
+    path("M-68 15H60L77-9H-51Z",ink) +
+    path("M-56-24H58L68-30H-46ZM58-24L68-30V10L58 16Z","url(#hatch-handoff-art)") +
+    path("M-58-24H58V16H-58Z",orange,2) +
+    path("M-48-16V8M-44-16V8M44-16V8M48-16V8","none",2,"#24241f") +
+    `<text text-anchor="middle" y="3" font-family="var(--mono)" font-weight="700"
+      font-size="21" fill="#24241f" stroke="none">CLI-42</text>`) + "</g>"
+
+  figure("handoff-art",238,stations + track + ticket,1120)
 
   function layerNote(n,x,y,title,note,rise=0) {
     const lead = `M${x} ${y-rise}l${rise*2} ${rise}H399`
