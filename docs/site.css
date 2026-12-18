@@ -80,8 +80,7 @@ code {font: .86em/1.45 var(--mono); letter-spacing: -.025em}
 .mast-actions {display: flex; align-items: center; gap: 20px}
 #theme-toggle {display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair)}
 #theme-toggle:hover {color: var(--rust); border-color: currentColor; background: var(--wash)}
-.wordmark {letter-spacing: -.063em; line-height: 1; font-size: 1.85rem; gap: 9px; font-weight: 750; color: var(--ink)}
-.wordmark img {flex: none}
+.wordmark {letter-spacing: -.063em; line-height: 1; font-size: 1.85rem; font-weight: 750; color: var(--ink)}
 nav {gap: clamp(1.1rem, 2.6vw, 2.75rem)}
 nav a, .repo-link {font-size: .93rem; font-weight: 550; letter-spacing: -.012em}
 nav a[aria-current] {color: var(--rust)}
@@ -248,7 +247,6 @@ footer a {gap: 7px; font-size: .875rem; font-weight: 550}
 footer .icon {width: 14px}
 .up {transform: rotate(-90deg)}
 
-[data-theme="dark"] .wordmark img {filter: invert(1) hue-rotate(180deg)}
 [data-theme="dark"] :is(h1, h2) em {color: var(--orange)}
 [data-theme="dark"] .section-id {color: var(--ink-2)}
 [data-theme="dark"] .primary {color: var(--paper)}
@@ -285,7 +283,6 @@ footer .icon {width: 14px}
   :root {--mast: 70px}
   .mast-inner {gap: 20px}
   .wordmark {font-size: 26px}
-  .wordmark img {width: 35px; height: auto}
   .menu {display: flex; align-items: center; justify-content: center; width: 34px; height: 42px; font-size: 20px}
   .mast-actions {gap: 15px}
   nav {display: none; background: var(--paper); position: absolute; inset: 100% 0 auto; border-bottom: 1px solid var(--hair); padding: 14px 5% 24px}
