@@ -229,6 +229,26 @@ async def test_manifest_create_records_pr_base_repo_when_supplied(
     assert got["pr_base_repo"] == override
 
 
+async def test_cross_host_base_refused_before_revising_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    target = "https://first.example/acme/foo.git"
+    await manifest_tool.centaur_manifest_create(task_id="task-1", target_repo=target)
+    before = state.get_manifest(settings.state_db, "task-1")
+    assert before is not None
+    with pytest.raises(ValueError):
+        await manifest_tool.centaur_manifest_create(
+            task_id="task-1",
+            target_repo=target,
+            pr_base_repo="https://second.example/acme/foo.git",
+            description="new requirements",
+        )
+    assert state.get_manifest(settings.state_db, "task-1") == before
+    assert state.get_requirements(settings.state_db, "task-1") is None
+
+
 async def test_manifest_create_leaves_pr_base_repo_empty_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -292,6 +312,9 @@ def _network_calls(calls: list[list[str]]) -> list[list[str]]:
         ("target_repo", "http://github.com/acme/foo"),
         ("target_repo", "git@-github.com:acme/foo.git"),
         ("target_repo", "https://user:tok@github.com/acme/foo"),
+        ("target_repo", "/."),
+        ("target_repo", "/.."),
+        ("target_repo", "file:///___/.."),
         ("pr_base_repo", "--upload-pack=/tmp/x"),
         ("pr_base_repo", "ssh://-oProxyCommand=x@host/o/r"),
         ("pr_base_repo", "git://github.com/upstream-org/foo"),
@@ -325,6 +348,7 @@ async def test_manifest_create_rejects_unsafe_inputs_before_any_write(
         (TARGET, "main", ""),
         (TARGET, "release/2.0", "git@github.com:upstream-org/foo.git"),
         ("git@github-public:salesforce-misc/centaur.git", "", ""),
+        ("git@github-public:acme/foo.git", "", "https://github.com/upstream-org/foo"),
         ("ssh://git@github.com:22/acme/foo.git", "", "https://github.com/upstream-org/foo"),
         ("https://github.com/acme/foo.git", "main", "ssh://git@github.com/upstream-org/foo"),
         ("/srv/git/foo", "", "file:///srv/git/upstream"),
@@ -339,6 +363,9 @@ async def test_manifest_create_accepts_and_stores_valid_forms_unchanged(
 ) -> None:
     settings = _settings(tmp_path)
     monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    monkeypatch.setattr(
+        workspace, "_ssh_hostname", lambda h: "github.com" if h == "github-public" else h
+    )
     calls = _spy_subprocess(monkeypatch)
     payload = await manifest_tool.centaur_manifest_create(
         task_id="task-1",
@@ -1067,6 +1094,78 @@ async def test_manifest_abandon_also_removes_the_parent_owned_git_dir(
     await manifest_tool.centaur_manifest_abandon(task_id="task-1")
     assert not checkout.exists()
     assert not git_dir.exists()
+
+
+@pytest.mark.parametrize("remote", ["/.", "/.."])
+async def test_reserved_legacy_key_can_be_listed_but_cannot_address_session_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    row = state.Manifest(task_id="gitdirs", target_repo=remote)
+    state.put_manifest(settings.state_db, row)
+    assert (await manifest_tool.centaur_manifest_list())["count"] == 1
+    for path in (workspace.session_worktree_path, workspace.session_git_dir):
+        with pytest.raises(ValueError):
+            path(tmp_path, row.repo_key, row.task_id)
+
+    def refuse_cleanup(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("attempted cleanup with a reserved key")
+
+    monkeypatch.setattr(workspace.shutil, "rmtree", refuse_cleanup)
+    with pytest.raises(ValueError):
+        await manifest_tool.centaur_manifest_abandon(task_id=row.task_id)
+    stored = state.get_manifest(settings.state_db, row.task_id)
+    assert stored is not None and not stored.abandoned
+
+
+@pytest.mark.parametrize("level", ["root", "repo", "task"])
+async def test_manifest_abandon_checks_both_paths_before_removing_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    await manifest_tool.centaur_manifest_create(task_id="task-1", target_repo=TARGET)
+    checkout = _checkout(settings)
+    git_dir = settings.gitdirs_dir / REPO_KEY / "task-1"
+    link = {"root": settings.gitdirs_dir, "repo": git_dir.parent, "task": git_dir}[level]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    other = tmp_path / "other" / git_dir.relative_to(link)
+    other.mkdir(parents=True)
+    (other / "HEAD").write_text("keep")
+    link.symlink_to(tmp_path / "other", target_is_directory=True)
+    with pytest.raises(workspace.GitError):
+        await manifest_tool.centaur_manifest_abandon(task_id="task-1")
+    assert (other / "HEAD").read_text() == "keep"
+    assert (checkout / "dirty.txt").is_file()
+    row = state.get_manifest(settings.state_db, "task-1")
+    assert row is not None and not row.abandoned
+
+
+def test_cleanup_does_not_follow_a_repo_link_swapped_in_after_validation(tmp_path: Path) -> None:
+    root = tmp_path / "gitdirs"
+    path = workspace.session_git_dir(root, REPO_KEY, "task-1")
+    root.mkdir()
+    other = tmp_path / "other" / "task-1"
+    other.mkdir(parents=True)
+    path.parent.symlink_to(other.parent, target_is_directory=True)
+    workspace.remove_session_dir(path)
+    assert other.is_dir()
+
+
+async def test_manifest_abandon_allows_a_symlink_for_configured_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    actual_state = tmp_path / "storage"
+    actual_state.mkdir()
+    settings.state_dir.symlink_to(actual_state, target_is_directory=True)
+    await manifest_tool.centaur_manifest_create(task_id="task-1", target_repo=TARGET)
+    checkout = _checkout(settings)
+    await manifest_tool.centaur_manifest_abandon(task_id="task-1")
+    assert not checkout.exists()
+    assert actual_state.is_dir()
 
 
 async def test_manifest_abandon_write_failure_fails_the_tool(

@@ -314,6 +314,48 @@ def test_session_git_strips_config_injecting_env_and_disables_hooks(
     assert _g(wt.mirror, "cat-file", "-e", head, check=False).returncode != 0
 
 
+@pytest.mark.parametrize("switch", [("-c", "other"), ("--detach",)])
+def test_host_branch_change_blocks_reuse_staging_and_push(
+    tmp_path: Path, switch: tuple[str, ...]
+) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    dirs = _dirs(tmp_path)
+    session = workspace.open_work_session(remote, "task-1", **dirs)  # type: ignore[arg-type]
+    wt = session.worktree
+    head = _child_commit(wt.path, "first.txt", "first", "first")
+    # A host-side Git client can change the real session HEAD without changing its SHA.
+    _g(wt.path, "switch", *switch)
+    extra = wt.path / "extra.txt"
+    extra.write_text("keep me")
+
+    with pytest.raises(workspace.GitError):
+        workspace.open_work_session(remote, "task-1", **dirs)  # type: ignore[arg-type]
+    with pytest.raises(workspace.GitError):
+        workspace.commit_all_if_changed(wt, "second")
+    with pytest.raises(workspace.GitError):
+        workspace.push_session_branch(wt, expected_sha=head)
+
+    assert _pg(wt, "rev-parse", "HEAD") == head
+    assert _pg(wt, "diff", "--cached", "--name-only") == ""
+    assert extra.read_text() == "keep me"
+    assert _out(remote, "for-each-ref", "refs/heads/task-1") == ""
+    assert _out(wt.mirror, "for-each-ref", "refs/centaur/") == ""
+
+
+def test_push_rejects_a_stale_expected_commit(tmp_path: Path) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    session = workspace.open_work_session(remote, "task-1", **_dirs(tmp_path))  # type: ignore[arg-type]
+    wt = session.worktree
+    first = _child_commit(wt.path, "first.txt", "first", "first")
+    second = _child_commit(wt.path, "second.txt", "second", "second")
+    with pytest.raises(workspace.GitError):
+        workspace.push_session_branch(wt, expected_sha=first)
+
+    assert _out(remote, "for-each-ref", "refs/heads/task-1") == ""
+    assert _out(wt.mirror, "for-each-ref", "refs/centaur/") == ""
+    assert workspace.session_head_sha(wt) == second
+
+
 def test_push_session_branch_hands_off_via_the_mirror(tmp_path: Path) -> None:
     remote = _init_origin(tmp_path / "origin")
     session = workspace.open_work_session(remote, "task-1", **_dirs(tmp_path))  # type: ignore[arg-type]

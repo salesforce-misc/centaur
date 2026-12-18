@@ -1,4 +1,4 @@
-"""Path guards shared by the build-env modules (leaf module: imports no other build-env code)."""
+"""Build environment errors and path guards shared by the build-env modules."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 class BuildEnvError(RuntimeError):
-    """A build-env path cannot be expressed safely (e.g. a space in a launcher-split arg)."""
+    """A build path or registry setting cannot be passed safely to the sandbox."""
 
 
 def _require_spacefree(path: Path, what: str) -> str:

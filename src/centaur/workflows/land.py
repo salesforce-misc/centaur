@@ -12,16 +12,17 @@ manifest), and removes the LOCAL session. The pushed branch lives on the remote;
 The push is a **session → mirror → origin handoff** (:func:`workspace.push_session_branch`): the
 session clone's own remote is only the mirror (with a non-functional push URL), so the parent
 fetches the scrubbed session branch into a private ``refs/centaur/sessions/<branch>`` ref of the
-mirror and pushes it from the parent-owned mirror. The PR is likewise opened from the mirror with
-an explicit ``--head``.
+mirror and pushes its exact commit after checking it against the post-commit task HEAD.
+The PR is likewise opened from the mirror with an explicit ``--head``. A changed branch, commit
+or dirty worktree after the push keeps the local session available for recovery.
 
-**Fork -> upstream PR, by inference.** After the push (still to the fork ``origin``), land resolves
+**Fork -> upstream PR, by inference.** Before the push to the fork ``origin``, land resolves
 the PR target once (:func:`workspace.resolve_pr_target`, reused for the create and the
 already-exists lookup): when ``gh repo view <target_repo> --json isFork,parent`` reports a fork,
 the PR is opened against the parent with ``--repo <HOST/OWNER/REPO>`` and a cross-fork
-``--head <fork-owner>:<branch>``; a non-fork — or any ``gh`` error — opens it within origin as
-before. The manifest's optional ``pr_base_repo`` overrides inference: a clone URL forces that base
-repo, ``origin`` keeps the PR on the fork. The base branch is the manifest's pinned
+``--head <fork-owner>:<branch>``. A non-fork or failed probe targets origin. A same-host
+``pr_base_repo`` selects that base repository, while ``origin`` keeps the PR on the fork.
+The base branch is the manifest's pinned
 ``target_branch`` (``open_work_session`` always pins it — the fork's default branch name unless the
 creator pinned one); only an unpinned manifest falls back to the parent's default branch
 (:func:`workspace.remote_default_branch`) against a parent, else the mirror's default branch.
@@ -110,10 +111,19 @@ async def _land(
     stored = _load_plan(deps, inputs)
     title = _pr_title(inputs, stored)
 
+    # Enforce the host binding on stored overrides before changing the checkout or the remote.
+    manifest = session.manifest
+    identity = session.identity
+    target = await asyncio.to_thread(
+        workspace.resolve_pr_target,
+        manifest.target_repo,
+        override=manifest.pr_base_repo,
+        identity=identity,
+    )
+
     # Commit any outstanding change (implement may already have committed; a no-op is fine).
     # Every commit, push and gh call below runs as the task's identity (the target_repo's profile,
     # also against a fork's parent).
-    identity = session.identity
     committed = await asyncio.to_thread(
         workspace.commit_all_if_changed, session.worktree, title, identity=identity
     )
@@ -134,15 +144,8 @@ async def _land(
     await asyncio.to_thread(
         workspace.push_session_branch,
         worktree,
+        expected_sha=head_sha,
         locks_dir=deps.settings.state_dir / "locks",
-        identity=identity,
-    )
-    # One fork detection per land (never raises; falls back to within-origin), reused below.
-    manifest = session.manifest
-    target = await asyncio.to_thread(
-        workspace.resolve_pr_target,
-        manifest.target_repo,
-        override=manifest.pr_base_repo,
         identity=identity,
     )
     # The PR base is the manifest's pinned target_branch (open_work_session always pins one). Only
@@ -170,12 +173,11 @@ async def _land(
         identity=identity,
     )
 
-    pushed_sha = await asyncio.to_thread(workspace.session_head_sha, worktree)
     verdict = verify.verdict if verify is not None else ""
 
     # Remove the LOCAL session (pushed branch + durable manifest row survive). The PR url / pushed
     # sha are DERIVED facts carried in this tool's toollog result, not stored on the manifest.
-    await asyncio.to_thread(workspace.remove_work_session, session)
+    await asyncio.to_thread(_remove_landed_session, session, head_sha)
     return LandResultOut(
         status="ok",
         task_id=inputs.task_id,
@@ -184,8 +186,25 @@ async def _land(
         committed=committed,
         verify_verdict=verdict,
         base_sha=base_sha,
-        pushed_sha=pushed_sha,
+        pushed_sha=head_sha,
     )
+
+
+def _remove_landed_session(session: workspace.WorkSession, pushed_sha: str) -> None:
+    """Keep work an operator or IDE added while the push or PR was in flight."""
+    worktree = session.worktree
+    try:
+        changed = (
+            workspace.worktree_has_changes(worktree)
+            or workspace.session_head_sha(worktree) != pushed_sha
+        )
+    except workspace.GitError as exc:
+        raise LandError(
+            f"Pushed {pushed_sha} but could not verify the session. Kept locally."
+        ) from exc
+    if changed:
+        raise LandError(f"Pushed {pushed_sha} but the session changed. Kept locally.")
+    workspace.remove_work_session(session)
 
 
 def _latest_verify(deps: LandDeps, task_id: str) -> VerifyResult | None:

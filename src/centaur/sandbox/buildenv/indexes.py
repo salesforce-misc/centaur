@@ -81,7 +81,7 @@ def _npm_registry_env(indexes: PackageIndexes) -> dict[str, str]:
     """
     if indexes.npm_registry is None:
         return {}
-    return {_NPM_REGISTRY_VAR: indexes.npm_registry}
+    return {_NPM_REGISTRY_VAR: strip_userinfo(indexes.npm_registry)}
 
 
 def _pip_index_env(indexes: PackageIndexes, staged_ecosystems: Set[str]) -> dict[str, str]:

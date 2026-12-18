@@ -12,6 +12,7 @@ interpolated (``${...}``) passwords stay unsupported and are dropped with a warn
 from __future__ import annotations
 
 import logging
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from centaur.sandbox.buildenv._paths import _require_spacefree
-from centaur.sandbox.buildenv.credentials import _local_name
+from centaur.sandbox.buildenv.credentials import _local_name, strip_userinfo
 from centaur.sandbox.buildenv.hostconfig import _write_private
 
 if TYPE_CHECKING:
@@ -49,6 +50,61 @@ _MAVEN_REUSED_SECTIONS: tuple[str, ...] = (
 )
 _MAVEN_SETTINGS_NS = "http://maven.apache.org/SETTINGS/1.0.0"
 
+# Copy only the structure Maven needs to select a registry and resolve artifacts. Arbitrary
+# profile properties, extensions, attributes and XML tails can carry host secrets.
+_REPOSITORY_FIELDS = "id url layout releases snapshots"
+_POLICY_FIELDS = "enabled updatePolicy checksumPolicy"
+_CHILDREN = {
+    "pluginGroups": "pluginGroup",
+    "mirrors": "mirror",
+    "mirror": "id mirrorOf mirrorOfLayouts url layout blocked",
+    "profiles": "profile",
+    "profile": "id activation properties repositories pluginRepositories",
+    "activation": "activeByDefault jdk os property file",
+    "os": "name family arch version",
+    "property": "name value",
+    "file": "exists missing",
+    "repositories": "repository",
+    "repository": _REPOSITORY_FIELDS,
+    "pluginRepositories": "pluginRepository",
+    "pluginRepository": _REPOSITORY_FIELDS,
+    "releases": _POLICY_FIELDS,
+    "snapshots": _POLICY_FIELDS,
+    "activeProfiles": "activeProfile",
+}
+_JAVA_LEVEL = re.compile(r"\d+(?:\.\d+)?")
+_ENCODING = re.compile(r"(?:UTF-?\d+|US-ASCII|ISO-8859-\d+|windows-\d+)", re.IGNORECASE)
+_PROPERTIES = {
+    "java.version": _JAVA_LEVEL,
+    "maven.compiler.release": _JAVA_LEVEL,
+    "maven.compiler.source": _JAVA_LEVEL,
+    "maven.compiler.target": _JAVA_LEVEL,
+    "project.build.sourceEncoding": _ENCODING,
+    "project.reporting.outputEncoding": _ENCODING,
+}
+
+
+def _copy_section(source: ET.Element, dest: ET.Element) -> None:
+    """Rebuild a supported section with clean URLs and typed build properties."""
+    parent = _local_name(source.tag)
+    for child in source:
+        key = _local_name(child.tag)
+        value = (child.text or "").strip()
+        if parent == "properties":
+            pattern = _PROPERTIES.get(key)
+            if not pattern or not pattern.fullmatch(value):
+                logger.warning("omitting unsupported host Maven profile property")
+                continue
+        elif key not in _CHILDREN[parent].split():
+            continue
+        item = ET.SubElement(dest, child.tag)
+        if key in _CHILDREN or key == "properties":
+            _copy_section(child, item)
+        elif key == "url":
+            item.text = strip_userinfo(value)
+        else:
+            item.text = value
+
 
 def _nono_proxy_fields(proxy: ProxyHandle) -> tuple[str, str, str] | None:
     """``(host, port, token)`` of the nono proxy from its env, or ``None`` if unparseable."""
@@ -74,10 +130,8 @@ def _stage_maven_settings(
 ) -> Path:
     """Stage ``<scratch>/settings.xml`` (0600) and return its path.
 
-    Runner-generated because only the runner holds the proxy (and its token). The host file's
-    ``_MAVEN_REUSED_SECTIONS`` (mirrors, profiles, ...) are copied over when it is a
-    readable, parseable file; otherwise the file carries only ``<proxies>``. An unparseable proxy
-    URL yields no ``<proxies>``. Best-effort throughout: none of these cases raises.
+    Rebuild supported mirror and profile settings from readable host XML. The runner adds its
+    own local proxy and session token. Unsupported registry URLs fail before staging.
 
     ``<servers>`` is never copied: host credentials reach nono as credential routes, never this
     file. Maven reaches the repository over the CONNECT egress proxy (the staged ``<proxies>``
@@ -104,7 +158,7 @@ def _stage_maven_settings(
     root = ET.Element(q("settings"))
     for name in _MAVEN_REUSED_SECTIONS:
         if name in sections:
-            root.append(sections[name])
+            _copy_section(sections[name], ET.SubElement(root, q(name)))
         if name == "mirrors":
             fields = _nono_proxy_fields(proxy)
             if fields is not None:

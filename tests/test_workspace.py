@@ -387,6 +387,7 @@ def test_open_pull_request_reraises_other_failures(
 # --- fork inference -> upstream PRs + gh auth env -------------------------------------------------
 
 FORK = "git@github.com:forker/foo.git"
+ORIGIN = workspace.PrTarget(origin_repo="github.com/forker/foo")
 PARENT_SLUG = "github.com/upstream-org/foo"
 PARENT_REMOTE = "git@github.com:upstream-org/foo.git"
 OVERRIDE = "git@github.com:other-org/foo.git"
@@ -439,6 +440,8 @@ class _ForkGh:
     def __call__(
         self, cmd: list[str], *_a: object, **kw: object
     ) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["ssh", "-G"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"hostname {cmd[-1]}\n")
         self.calls.append((list(cmd), kw.get("cwd")))  # type: ignore[arg-type]
         self.envs.append(kw.get("env"))  # type: ignore[arg-type]
         if cmd[:3] == ["gh", "repo", "view"]:
@@ -592,9 +595,9 @@ def test_resolve_pr_target_falls_back_to_within_origin_and_never_raises(
     gh = _ForkGh(repo_view=repo_view, repo_view_returncode=returncode)
     monkeypatch.setattr(subprocess, "run", gh)
     target = workspace.resolve_pr_target(FORK)
-    assert target == workspace.PrTarget()
+    assert target == ORIGIN
     assert target.head("task-1") == "task-1"
-    assert tuple(target.repo_args()) == ()
+    assert tuple(target.repo_args()) == ("--repo", "github.com/forker/foo")
 
 
 def test_resolve_pr_target_gh_missing_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -602,7 +605,7 @@ def test_resolve_pr_target_gh_missing_falls_back(monkeypatch: pytest.MonkeyPatch
         raise FileNotFoundError("gh")
 
     monkeypatch.setattr(subprocess, "run", no_gh)
-    assert workspace.resolve_pr_target(FORK) == workspace.PrTarget()
+    assert workspace.resolve_pr_target(FORK) == ORIGIN
 
 
 def test_resolve_pr_target_origin_override_stays_on_origin_without_gh(
@@ -612,7 +615,7 @@ def test_resolve_pr_target_origin_override_stays_on_origin_without_gh(
     monkeypatch.setattr(subprocess, "run", gh)
     assert workspace.PR_BASE_ORIGIN == "origin"
     target = workspace.resolve_pr_target(FORK, override=workspace.PR_BASE_ORIGIN)
-    assert target == workspace.PrTarget()
+    assert target == ORIGIN
     assert gh.calls == []
 
 
@@ -650,8 +653,46 @@ def test_resolve_pr_target_override_naming_the_target_itself_is_within_origin(
     gh = _ForkGh()
     monkeypatch.setattr(subprocess, "run", gh)
     target = workspace.resolve_pr_target(FORK, override="https://github.com/forker/foo")
-    assert target == workspace.PrTarget()
+    assert target == ORIGIN
     assert gh.calls == []
+
+
+@pytest.mark.parametrize("owner", ["forker", "parent"])
+def test_override_cannot_change_hosts_even_for_the_same_repo_key(
+    monkeypatch: pytest.MonkeyPatch, owner: str
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    with pytest.raises(ValueError, match="pr_base_repo"):
+        workspace.resolve_pr_target(
+            "https://first.invalid/forker/repo",
+            override=f"https://other.invalid/{owner}/repo",
+            identity=_token_identity("first.invalid", "first.invalid"),
+        )
+    assert not calls
+
+
+def test_ssh_fork_and_base_aliases_pin_gh_to_the_real_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = _TokenForkGh(repo_view=ORG_FORK_VIEW)
+    monkeypatch.setattr(subprocess, "run", gh)
+    aliases = {"work": "GHES.invalid", "base": "ghes.invalid"}
+    monkeypatch.setattr(workspace, "_ssh_hostname", aliases.__getitem__)
+    identity = _token_identity("ghes.invalid/fork", "ghes.invalid")
+    fork = "ssh://git@work:2222/fork/repo.git"
+    target = workspace.resolve_pr_target(fork, override="git@base:org/repo", identity=identity)
+    assert target.repo == "ghes.invalid/org/repo"
+    assert target.owner_is_org
+    workspace.open_pull_request(
+        tmp_path, head="task", title="t", body="b", base="main", target=target, identity=identity
+    )
+    assert gh.cmds("gh", "repo", "view")[0][3] == "ghes.invalid/fork/repo"
+    assert _flag_value(gh.cmds("gh", "api")[0], "--hostname") == "ghes.invalid"
+    for env in gh.envs:
+        assert env is not None and env["GH_ENTERPRISE_TOKEN"] == _PROFILE_TOKEN
+    origin = workspace.resolve_pr_target(fork, override="origin", identity=identity)
+    assert origin.repo_args() == ("--repo", "ghes.invalid/fork/repo")
+    assert origin.head("task") == "task"
 
 
 def test_gh_env_pins_gh_config_dir_under_a_redirected_xdg_config_home(
@@ -1278,7 +1319,7 @@ def test_resolve_pr_target_with_an_invalid_override_falls_back_without_gh(
 ) -> None:
     gh = _ForkGh()
     monkeypatch.setattr(subprocess, "run", gh)
-    assert workspace.resolve_pr_target(FORK, override=override) == workspace.PrTarget()
+    assert workspace.resolve_pr_target(FORK, override=override) == ORIGIN
     assert gh.calls == []
 
 
@@ -1677,7 +1718,7 @@ class _TokenForkGh(_ForkGh):
     def __call__(  # type: ignore[override]
         self, cmd: list[str] | str, *a: object, **kw: object
     ) -> subprocess.CompletedProcess[str]:
-        if isinstance(cmd, str) or cmd[0] != "gh":
+        if isinstance(cmd, str) or cmd[0] not in ("gh", "ssh"):
             return self._real_run(cmd, *a, **kw)  # type: ignore[call-overload,no-any-return]
         return super().__call__(cmd, *a, **kw)
 
@@ -1717,7 +1758,7 @@ def test_every_gh_call_carries_the_profile_token_over_an_inherited_one(
         target=_org_fork_target(),
         identity=ident,
     )
-    workspace._existing_pr_url(tmp_path, "task-1", identity=ident)
+    workspace._existing_pr_url(tmp_path, "task-1", target=ORIGIN, identity=ident)
 
     kinds = {tuple(c[:3]) for c, _ in gh.calls}
     assert {("gh", "repo", "view"), ("gh", "pr", "create"), ("gh", "pr", "view")} <= kinds
@@ -1796,6 +1837,17 @@ def test_an_enterprise_host_profile_sets_gh_enterprise_token_and_gh_host(
     assert os.environ["GITHUB_ENTERPRISE_TOKEN"] == "inherited-enterprise-token"
 
 
+@pytest.mark.parametrize("host", ["", "other.invalid"])
+def test_profile_cannot_run_a_token_command_for_an_unbound_or_different_host(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    calls = _forbid_subprocess(monkeypatch)
+    identity = _token_identity("first.invalid", "first.invalid")
+    with pytest.raises(ValueError):
+        workspace._gh("pr", "view", "task-1", identity=identity, host=host)
+    assert not calls
+
+
 def test_an_enterprise_cloud_ghe_com_profile_sets_gh_token_like_github_com(
     redirected_xdg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1834,7 +1886,7 @@ def test_a_failing_token_command_names_the_profile_but_not_its_output(
     gh = _TokenForkGh()
     monkeypatch.setattr(subprocess, "run", gh)
     with pytest.raises((ValueError, workspace.GitError)) as info:
-        workspace._gh("pr", "view", "task-1", cwd=tmp_path, identity=ident)
+        workspace._gh("pr", "view", "task-1", cwd=tmp_path, identity=ident, host="github.com")
     message = str(info.value)
     assert "github.com/acme" in message
     if status is not None:

@@ -79,6 +79,12 @@ def test_locate_host_config_defaults_to_the_parent_process_env(
     assert found == home / ".m2" / "settings.xml"
 
 
+def test_pip_config_opt_out_does_not_fall_back_to_home(tmp_path: Path) -> None:
+    (tmp_path / "pip.conf").write_text("[global]\n")
+    env = {"HOME": str(tmp_path), "PIP_CONFIG_FILE": os.devnull}
+    assert hostconfig.locate_host_config("PIP_CONFIG_FILE", ("pip.conf",), env=env) is None
+
+
 # ---------------------------------------------------------------------------------------
 # _stage_host_configs
 # ---------------------------------------------------------------------------------------

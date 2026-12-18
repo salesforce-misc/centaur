@@ -76,7 +76,7 @@ def _shell_env(job: dict[str, Any]) -> dict[str, str]:
 
     Resolved once in the parent (``buildenv.resolve_shell_env``) and handed across the boundary, so
     the shell gets the SAME execution config (proxy routing, TMPDIR, CA, host env) the sandbox
-    set on the process — secret-free by construction. Empty when absent (older payload / non-coder).
+    set on the process, including authenticated local proxy URLs. Empty when absent.
     """
     raw = job.get("_shell_env") or {}
     return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}

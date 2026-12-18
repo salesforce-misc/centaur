@@ -64,8 +64,7 @@ from nono_py import (
 
 from centaur.config import ResolvedSandboxPolicy
 
-# _PROXY_ROUTING_VARS defines the routing/confined split: the routing vars ride in shell_safe (see
-# resolve_shell_env); the rest of the proxy env (the token) only in _confined_env.
+# The shell gets authenticated proxy URLs. Only the child process gets the separate token variable.
 from centaur.sandbox.buildenv import (  # noqa: F401
     _PROXY_ROUTING_VARS,
     PackageIndexes,
@@ -310,12 +309,10 @@ def _require_dir(path: Path, label: str) -> Path:
 
 
 def _confined_env(turn: AgentTurn, scratch: Path, proxy: ProxyHandle) -> dict[str, str]:
-    """Env the child PROCESS needs but a shell subprocess must NEVER see (secrets + runtime wiring).
+    """Child process variables, including the model key and parent/child file locations.
 
-    The counterpart to :func:`centaur.sandbox.buildenv.resolve_shell_env`: secrets (model key, the
-    proxy token), the parent↔child file contract (``CENTAUR_TURN_*``), and
-    interpreter/runtime knobs. Kept in its own set so the shell path (which gets only
-    ``shell_safe``) can never leak one — the boundary is structural, not a convention to remember.
+    The shell receives only :func:`centaur.sandbox.buildenv.resolve_shell_env`. Both environments
+    include the proxy URLs with nono's local session credentials.
     """
     env = {
         "HOME": "/var/empty",
@@ -343,8 +340,7 @@ def _confined_env(turn: AgentTurn, scratch: Path, proxy: ProxyHandle) -> dict[st
     if turn.otlp_endpoint:
         env["CENTAUR_OTLP_ENDPOINT"] = turn.otlp_endpoint
         env["CENTAUR_OTLP_PROJECT"] = turn.otlp_project
-    # Full proxy env (routing + NONO_PROXY_TOKEN). The routing vars are ALSO in shell_safe; the
-    # TOKEN is a secret and belongs ONLY here. setdefault so shell_safe (merged first) wins ties.
+    # Add the full proxy environment, including the standalone NONO_PROXY_TOKEN variable.
     for key, value in proxy.sandbox_env():
         env.setdefault(key, value)
     return env
@@ -392,9 +388,8 @@ def _child_env(
 ) -> list[tuple[str, str]]:
     """The child PROCESS env: ``shell_safe`` (also handed to the Coder shell) ∪ ``confined``.
 
-    ``shell_safe`` is merged FIRST so its routing/CA/TMPDIR values are authoritative; ``confined``
-    fills in the secrets + runtime wiring (and, via proxy ``setdefault``, the proxy token the shell
-    set omits). ``maven_settings``/``staged_configs`` are the scratch files the runner staged.
+    The routing, CA and TMPDIR values from ``shell_safe`` take precedence. The process also gets
+    the model key, runtime wiring and standalone proxy token variable.
     """
     env = _turn_shell_env(
         turn,
@@ -539,9 +534,9 @@ class AgentTurnRunner:
 
         Before the payload is written, the turn's build config is staged into scratch (0600): for a
         Maven build with a deps root, the ``settings.xml`` (nono proxies + host sections, no
-        ``<servers>``); plus credential-free copies of the located host npm/pip config. The proxy
-        token lands only in ``settings.xml``, never the payload or a shell env value; host build
-        credentials land nowhere in the turn. A Java or Maven turn on a build runner gets the JDK
+        ``<servers>``) and sanitized copies of the located host npm/pip config. The generated
+        Maven proxies and shell proxy URLs carry nono's session token. Host registry credentials
+        stay with the proxy. A Java or Maven turn on a build runner gets the JDK
         truststore built from the runner's CA bundle.
         """
         scratch = scratch.resolve()

@@ -205,6 +205,61 @@ async def test_land_hands_off_session_to_mirror_then_origin(
     assert not session.worktree.path.exists()
 
 
+@pytest.mark.parametrize("change", ["dirty", "commit", "detach"])
+async def test_land_retains_the_session_if_it_changes_during_pr_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    settings = _settings(tmp_path)
+    session = await _seed_session_with_change(settings, remote)
+    wt = session.worktree
+    pushed = _rev(wt.path, "HEAD")
+    extra = wt.path / "extra.txt"
+
+    def open_pr(*args: Any, **kwargs: Any) -> str:
+        if change == "detach":
+            subprocess.run(["git", "switch", "--detach"], cwd=wt.path, check=True)
+        else:
+            extra.write_text("keep me")
+            if change == "commit":
+                workspace.commit_all(wt, "additional change")
+        return "https://github.com/acme/foo/pull/42"
+
+    monkeypatch.setattr(workspace, "open_pull_request", open_pr)
+    with pytest.raises(LandError, match=pushed):
+        await _run_land(settings, remote)
+    assert _rev(remote, "refs/heads/task-1") == pushed
+    assert wt.path.is_dir() and wt.git_dir is not None and wt.git_dir.is_dir()
+    if change != "detach":
+        assert extra.read_text() == "keep me"
+    if change == "commit":
+        assert _rev(wt.path, "HEAD") != pushed
+
+
+async def test_land_refuses_cross_host_override_before_commit_or_push(
+    tmp_path: Path, _fake_gh: dict[str, Any]
+) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    settings = _settings(tmp_path)
+    session = await _seed_session_with_change(settings, remote)
+    target = "https://first.invalid/fork/repo"
+    session.manifest = session.manifest.model_copy(
+        update={"target_repo": target, "pr_base_repo": "https://second.invalid/parent/repo"}
+    )
+    wt = session.worktree
+    before = _rev(wt.path, "HEAD")
+    extra = wt.path / "extra.txt"
+    extra.write_text("keep me")
+    with pytest.raises(ValueError, match="pr_base_repo"):
+        await run_land(
+            LandInputs(target_repo=target, task_id="task-1"), session, LandDeps(settings)
+        )
+    assert not _fake_gh
+    assert not workspace.remote_branch_exists(wt.mirror, "task-1")
+    assert _rev(wt.path, "HEAD") == before
+    assert extra.read_text() == "keep me"
+
+
 async def test_land_reconstructs_the_pushed_tree_in_a_fresh_state_dir(
     tmp_path: Path, _fake_gh: dict[str, Any]
 ) -> None:
@@ -276,6 +331,7 @@ async def test_land_commits_outstanding_dirty_change(
     result = await _run_land(settings, remote)
     assert result.committed is True
     assert result.status == "ok"
+    assert result.pushed_sha == _rev(remote, "refs/heads/task-1")
 
 
 async def test_land_without_a_change_errors(tmp_path: Path, _fake_gh: dict[str, Any]) -> None:

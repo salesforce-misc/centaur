@@ -75,9 +75,8 @@ __all__ = [
     "resolve_shell_env",
 ]
 
-# Proxy routing vars that are SAFE to hand to a model-controlled shell: the CONNECT routing config,
-# NOT ``NONO_PROXY_TOKEN`` (a secret the proxy also returns from ``env_vars()``). Enumerated so the
-# selection is explicit — a new proxy var is shell-safe only if added here on purpose.
+# The shell needs the CONNECT routing URLs, including nono's local session token.
+# Do not forward NONO_PROXY_TOKEN separately or export arbitrary proxy environment entries.
 _PROXY_ROUTING_VARS: frozenset[str] = frozenset(
     {
         "HTTP_PROXY",
@@ -123,7 +122,7 @@ def resolve_shell_env(
     truststore: Path | None = None,
     ca_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """The SINGLE source of the ``shell_safe`` env: non-secret execution config for build/test.
+    """The SINGLE source of the ``shell_safe`` env for build and test commands.
 
     Resolved once in the parent and used two ways (no drift): set on the child PROCESS by the
     runner's ``_child_env``, and handed across the sandbox boundary (payload ``_shell_env`` key) so
@@ -131,10 +130,8 @@ def resolve_shell_env(
     inherits only ``PATH``/``HOME``/locale, so everything a build needs must be forwarded
     explicitly.
 
-    Deliberately contains NO secret: the proxy token (``NONO_PROXY_TOKEN``) and the model key stay
-    in the ``confined`` set (the runner's ``_confined_env``) that the shell path never sees. The
-    split is by secrecy, not by "shell vs non-shell" — that is what makes a shell-command leak
-    structurally impossible rather than a convention to remember.
+    Proxy URLs can contain nono's local session token. The separate ``NONO_PROXY_TOKEN``
+    variable and model key stay in the runner's ``_confined_env``.
 
     The set:
     * ``TMPDIR`` = the sandbox scratch dir, so ``uv``/``pip`` write temp files under a granted root.
@@ -164,8 +161,8 @@ def resolve_shell_env(
     * ``JAVA_HOME`` when ``java_home`` is given; the override var of each staged host config
       (``NPM_CONFIG_USERCONFIG``/``PIP_CONFIG_FILE``) pointing at its scratch copy.
 
-    Only paths are added: the proxy token lives in scratch files only, and host build credentials
-    never enter the turn. Every path injected into ``MAVEN_ARGS``/``JAVA_TOOL_OPTIONS`` is checked
+    Maven receives the same proxy token via its generated settings file. Host registry credentials
+    stay in the parent. Every path injected into ``MAVEN_ARGS``/``JAVA_TOOL_OPTIONS`` is checked
     space-free (:func:`_require_spacefree`): those launchers split on whitespace with no quoting,
     so a spaced path would truncate; we fail loudly instead.
     """
@@ -243,6 +240,16 @@ def host_credential_routes(
     be = settings.buildenv
     indexes = [be.pypi_index] if be.pypi_index else []
     routes.extend(parse_index_urls([*indexes, *be.pypi_extra_indexes]))
+    if be.npm_registry:
+        for registry in parse_index_urls([be.npm_registry], ecosystem="npm"):
+            # The configured default takes precedence over .npmrc at the same host and path.
+            routes = [
+                r
+                for r in routes
+                if (r.ecosystem, r.host, r.path_prefix)
+                != ("npm", registry.host, registry.path_prefix)
+            ]
+            routes.append(registry)
     return tuple(routes)
 
 

@@ -89,43 +89,48 @@ class HostGh:
 
     Each call runs as the identity profile matching the PR URL's host and owner
     (:func:`workspace.pr_url_identity`); ``revert_search`` reuses the identity of the PR last
-    viewed in that ``owner/repo``. With no profiles, gh uses the host's auth as is.
+    viewed in that ``owner/repo``. All commands target the URL's host explicitly.
     """
 
     def __init__(self, identities: Mapping[str, IdentityProfile] | None = None) -> None:
         self._identities: Mapping[str, IdentityProfile] = identities or {}
-        self._repo_identity: dict[str, workspace.Identity | None] = {}
+        self._destinations: dict[str, tuple[str, workspace.Identity | None]] = {}
 
-    def _identity(self, url: str) -> workspace.Identity | None:
+    def _destination(self, url: str) -> tuple[str, workspace.Identity | None]:
+        host = workspace.pr_url_host(url)
         identity = workspace.pr_url_identity(self._identities, url)
         repo, _ = _repo_and_number(url, {})
-        self._repo_identity[repo.lower()] = identity
-        return identity
+        self._destinations[repo.lower()] = host, identity
+        return host, identity
 
     def pr_view(self, url: str) -> dict[str, Any]:
         fields = "state,mergedAt,createdAt,commits,headRefOid,title,number"
-        raw = workspace._gh("pr", "view", url, "--json", fields, identity=self._identity(url))
+        host, identity = self._destination(url)
+        raw = workspace._gh("pr", "view", url, "--json", fields, identity=identity, host=host)
         return dict(json.loads(raw))
 
     def revert_search(self, repo: str, number: int) -> list[dict[str, Any]]:
         # Only MERGED revert PRs count: a merely-opened revert PR hasn't undone anything. gh treats
         # --search as overriding --state, so the merged filter goes in the query (is:merged), not a
         # --state pair.
+        host, identity = self._destinations[repo.lower()]
         raw = workspace._gh(
             "pr",
             "list",
             "--repo",
-            repo,
+            f"{host}/{repo}",
             "--search",
             f"Revert in:title #{number} is:merged",
             "--json",
             "number,title",
-            identity=self._repo_identity.get(repo.lower()),
+            identity=identity,
+            host=host,
         )
         return list(json.loads(raw or "[]"))
 
     def pr_diff(self, url: str) -> str:
-        return workspace._gh("pr", "diff", url, identity=self._identity(url))
+        host, identity = self._destination(url)
+        return workspace._gh("pr", "diff", url, identity=identity, host=host)
 
 
 @dataclass

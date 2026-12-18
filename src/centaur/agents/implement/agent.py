@@ -83,9 +83,8 @@ def _coder_shell_env(shell_env: dict[str, str]) -> dict[str, str]:
     than re-derive it here (and risk drifting from what the sandbox set on the process), we take the
     parent-resolved ``shell_safe`` set verbatim — the SINGLE source
     (``buildenv.resolve_shell_env``), handed across the boundary in the turn payload under
-    ``_shell_env``. It is secret-free BY CONSTRUCTION (the proxy token and model key
-    live in the separate ``confined`` set the shell path never sees), so there is no allow-list to
-    maintain, no way to leak a secret.
+    ``_shell_env``. The proxy URLs carry nono's session token. The parent excludes the model key
+    and host registry credentials from this set.
 
     ``shell_env`` carries the sandbox proxy routing vars, ``TMPDIR`` (the scratch dir), the CA
     bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``), and the host profile's env (e.g.
