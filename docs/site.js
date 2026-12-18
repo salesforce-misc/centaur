@@ -1,0 +1,212 @@
+(() => {
+  "use strict"
+
+  const $ = id => document.getElementById(id)
+  const icon = name => `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`
+  const html = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  const num = n => String(n).padStart(2, "0")
+  const repo = "https://github.com/salesforce-misc/centaur"
+  const menu = document.querySelector(".menu")
+
+  function expand(open) {
+    menu.setAttribute("aria-expanded", String(open))
+    menu.setAttribute("aria-label", open ? "Close navigation" : "Open navigation")
+    menu.innerHTML = icon(open ? "close" : "menu")
+    $("navigation").classList.toggle("open", open)
+  }
+  menu.onclick = () => {
+    const open = menu.getAttribute("aria-expanded") !== "true"
+    expand(open)
+    if (open) navLinks[0].focus({preventScroll: true})
+  }
+  document.addEventListener("click", e => {
+    if (!e.composedPath().includes(menu) && menu.getAttribute("aria-expanded") === "true") expand(false)
+  })
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      expand(false)
+      menu.focus()
+    }
+  })
+  const navLinks = [...$("navigation").querySelectorAll("a")]
+  function highlightSection() {
+    const active = navLinks.filter(a => $(a.hash.slice(1)).getBoundingClientRect().top <= 150).pop()
+    for (const link of navLinks) {
+      if (link === active) link.setAttribute("aria-current", "location")
+      else link.removeAttribute("aria-current")
+    }
+  }
+  window.addEventListener("scroll", highlightSection, { passive: true })
+  highlightSection()
+
+  function copyButton(name) {
+    return `<button class="copy" type="button" aria-label="Copy ${name}">${icon("copy")}<span>Copy</span></button>`
+  }
+
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("button.copy")
+    if (!button) return
+    const source = button.closest("[data-copy]").querySelector(".copy-text")
+    try {
+      await navigator.clipboard.writeText(source.textContent)
+    } catch {
+      const selection = window.getSelection()
+      selection.selectAllChildren(source)
+      if (!document.execCommand("copy")) {
+        $("status").textContent = "Text selected. Use your device’s copy command."
+        button.innerHTML = icon("copy") + "<span>Selected</span>"
+        return
+      }
+      selection.removeAllRanges()
+    }
+    $("status").textContent = "Copied to clipboard"
+    button.innerHTML = icon("check") + "<span>Copied</span>"
+    clearTimeout(button.reset)
+    button.reset = setTimeout(() => {
+      button.innerHTML = icon("copy") + "<span>Copy</span>"
+      $("status").textContent = ""
+    }, 1700)
+  })
+
+  function codeBlock(language, source) {
+    const markup = html(source)
+      .replace(/(^|\s)(uvx?|export|centaur|claude|read|sqlite3|SELECT|FROM|ORDER BY|LIMIT)(?=\s|$)/gm, '$1<span class="cmd">$2</span>')
+      .replace(/^(\[[a-z.]+\])$/gm, '<span class="toml">$1</span>')
+    return `<div class="snippet" data-copy>
+      <div class="snippet-top"><span>${icon("terminal")}${language}</span>${copyButton(language)}</div>
+      <pre><code class="copy-text">${markup}</code></pre>
+    </div>`
+  }
+
+  const setup = [
+    {
+      title: "Install Centaur",
+      intro: `Start in your Python project. Install <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, Git and the <a href="https://cli.github.com/">GitHub CLI</a> first. Sign in with <code>gh auth login</code>.`,
+      language: "Terminal",
+      code: 'uv tool install --python 3.12 \\\n  git+https://github.com/salesforce-misc/centaur.git\nexport PATH="$(uv tool dir --bin):$PATH"',
+      note: "This installs Centaur from GitHub in its own environment. Your project needs its own Python interpreter."
+    },
+    {
+      title: "Configure OpenRouter",
+      intro: `Create an <a href="https://openrouter.ai/settings/keys">OpenRouter key</a>. Run these commands in Bash or Zsh, paste the key at the hidden prompt and press Enter.`,
+      language: "Terminal",
+      code: 'printf "OpenRouter key> " && read -rs OPENROUTER_API_KEY && \\\n  export OPENROUTER_API_KEY && centaur configure openrouter',
+      note: "Keep this terminal open. Centaur prints the config path and leaves existing files untouched. Keep the key out of chat and config files."
+    },
+    {
+      title: "Allow Python downloads",
+      intro: "Add this section to the printed config file, usually <code>~/.config/centaur/config.toml</code>. If it exists, extend the list.",
+      language: "config.toml",
+      code: '[sandbox.implement]\negress_allow = ["pypi.org", "files.pythonhosted.org"]',
+      note: "<strong>PyPI</strong> lists packages and <strong>files.pythonhosted.org</strong> serves them. This allow-list covers implementation and verification across projects using this config. OpenRouter is allowed automatically."
+    },
+    {
+      title: "Connect your harness",
+      intro: "Using Claude Code? Register Centaur in your Python project, then launch Claude from the same terminal so it inherits your key.",
+      language: "Terminal",
+      code: "claude mcp add centaur -- centaur mcp\nclaude",
+      note: "For another MCP client, use <code>centaur mcp</code> over stdio and make <code>OPENROUTER_API_KEY</code> available to the server process."
+    },
+    {
+      title: "Check your setup",
+      intro: "Send this prompt to your coding harness before starting a task.",
+      language: "Prompt",
+      code: "Run centaur_preflight. Report failed checks and confirm the build allow-list includes pypi.org and files.pythonhosted.org. Stop there.",
+      note: "Look for <code>ready: true</code>. Preflight checks the local configuration and allow-list. It doesn’t spend model credits or download packages."
+    }
+  ]
+
+  // A roving tab stop keeps the keyboard order short in the two long lists.
+  function tabs(list, panel, labels, render) {
+    const buttons = labels.map((label, i) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.id = list.id + "-" + i
+      button.setAttribute("role", "tab")
+      button.setAttribute("aria-controls", panel.id)
+      button.innerHTML = label
+      button.onclick = () => activate(i)
+      button.onkeydown = event => {
+        const next = { ArrowUp: i-1, ArrowLeft: i-1, ArrowRight: i+1, ArrowDown: i+1, Home: 0, End: labels.length-1 }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        activate((next + labels.length) % labels.length, true)
+      }
+      list.appendChild(button)
+      return button
+    })
+    function activate(index, focus = false) {
+      buttons.forEach((tab, i) => {
+        tab.tabIndex = index === i ? 0 : -1
+        tab.setAttribute("aria-selected", String(index === i))
+      })
+      panel.setAttribute("aria-labelledby", buttons[index].id)
+      render(index)
+      if (focus) buttons[index].focus()
+    }
+    activate(0)
+    return activate
+  }
+
+  const openStep = tabs($("steps"), $("step-panel"),
+    setup.map(({title}, i) => `<span>${num(i+1)}</span>${title}${icon("arrow")}`),
+    i => {
+      const { title, intro, language, code, note } = setup[i]
+      const end = i === setup.length-1
+      $("step-panel").innerHTML = `
+        <div class="step-heading"><h3>${title}</h3><span>${num(i+1)} / ${num(setup.length)}</span></div>
+        <p>${intro}</p>${codeBlock(language, code)}<p class="note">${note}</p>
+        <div class="step-foot">
+          <button class="prev" ${i === 0 ? "hidden" : ""}>${icon("arrow")} Back</button>
+          ${end ? `<a class="next" href="#tools">Explore tools ${icon("arrow")}</a>` :
+            `<button class="next">Next step ${icon("arrow")}</button>`}
+        </div>`
+      const jump = index => {
+        openStep(index)
+        $("step-panel").focus({ preventScroll: true })
+        if (matchMedia("(max-width: 780px)").matches) $("step-panel").scrollIntoView({ block: "start" })
+      }
+      $("step-panel").querySelector(".prev").onclick = () => jump(i-1)
+      if (!end) $("step-panel").querySelector(".next").onclick = () => jump(i+1)
+    }
+  )
+
+  const compact = matchMedia("(max-width: 780px)")
+  function orientSteps() {
+    $("steps").setAttribute("aria-orientation", compact.matches ? "horizontal" : "vertical")
+  }
+  orientSteps()
+  compact.addEventListener("change", orientSteps)
+
+  const tools = window.centaurTools
+  const toolSelect = document.querySelector(".tool-picker select")
+  const labels = tools.map(tool => {
+    const name = "centaur_" + tool.id
+    toolSelect.add(new Option(name, tool.id))
+    return `<span>${name}</span>${icon("arrow")}`
+  })
+  const openTool = tabs($("tool-tabs"), $("tool-panel"), labels, index => {
+    const {id, title, summary, prompt, stages} = tools[index]
+    const file = id.startsWith("manifest_") ? "manifest" : id
+    toolSelect.value = id
+    $("tool-panel").innerHTML = `
+      <div class="tool-heading">
+        <h3>${title}</h3>
+        <a class="source" href="${repo}/blob/main/src/centaur/tools/${file}.py">Source ${icon("external")}</a>
+      </div>
+      <p>${summary}</p>
+      <div class="prompt" data-copy>
+        <div><span>Example prompt</span>${copyButton("example prompt")}</div>
+        <p class="copy-text">${html(prompt)}</p>
+      </div>
+      <ol class="stations" aria-label="How centaur_${id} works">${stages.map((stage, n) => `
+        <li><div class="station-art">${window.centaurMachine(stage.icon, id + "-" + n)}</div>
+          <b>${stage.label}</b><p>${stage.detail}</p></li>`).join("")}
+      </ol>`
+  })
+  toolSelect.onchange = () => openTool(toolSelect.selectedIndex)
+
+  $("sqlite").innerHTML = codeBlock("Terminal", 'sqlite3 -readonly -header -column \\\n  "${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" \\\n  \'SELECT tool, manifest_id AS task, status, duration_ms\n   FROM toollog ORDER BY id DESC LIMIT 10;\'')
+  $("phoenix").innerHTML = codeBlock("Terminal", "PHOENIX_HOST=127.0.0.1 \\\nPHOENIX_ALLOW_EXTERNAL_RESOURCES=false \\\nuvx arize-phoenix serve")
+  $("tracing").innerHTML = codeBlock("config.toml", "[observability]\nenabled = true")
+})()
