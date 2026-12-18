@@ -1,11 +1,13 @@
-"""Locating the developer's host build config (npm/pip) and staging private copies into scratch."""
+"""Host build config (npm/pip): locating it, ecosystem gating and credential-free staging."""
 
 from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+
+from centaur.sandbox.buildenv.credentials import CredentialRoute, parse_npmrc, parse_pip_conf
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +32,29 @@ _HOST_CONFIGS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         "pip.conf",
     ),
 )
+
+# Root markers that put a worktree in an ecosystem: the single gating table for credential routes,
+# per-turn config staging and preflight. Glob patterns, matched in the worktree root only.
+_ECOSYSTEM_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("npm", ("package.json",)),
+    ("pip", ("pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg", "uv.lock")),
+    ("maven", ("pom.xml",)),
+)
+
+# Host config parsers: (routes, credential-free text) per ecosystem.
+HOST_CONFIG_PARSERS: dict[str, Callable[[str], tuple[tuple[CredentialRoute, ...], str]]] = {
+    "npm": parse_npmrc,
+    "pip": parse_pip_conf,
+}
+
+
+def worktree_ecosystems(worktree: Path) -> frozenset[str]:
+    """The ecosystems whose root marker (``_ECOSYSTEM_MARKERS``) is a file in ``worktree``."""
+    return frozenset(
+        eco
+        for eco, patterns in _ECOSYSTEM_MARKERS
+        if any(p.is_file() for pattern in patterns for p in worktree.glob(pattern))
+    )
 
 
 def locate_host_config(
@@ -68,8 +93,10 @@ def _write_private(path: Path, data: bytes) -> None:
 def _stage_host_configs(
     scratch: Path, host_configs: Sequence[tuple[str, Path]]
 ) -> tuple[tuple[str, Path], ...]:
-    """Copy each located host config (npm/pip) verbatim into scratch (0600); return the copies.
+    """Write each located host config (npm/pip) into scratch (0600) without its credentials.
 
+    The staged text comes from :data:`HOST_CONFIG_PARSERS`: auth lines and URL userinfo are
+    dropped (those credentials are proxy routes), registry, scope and index settings are kept.
     Best-effort: an unknown ecosystem or unreadable file is skipped (nothing staged, no env var).
     """
     names = {eco: name for eco, _var, _defaults, name in _HOST_CONFIGS}
@@ -79,8 +106,9 @@ def _stage_host_configs(
             continue
         target = scratch / names[eco]
         try:
-            _write_private(target, source.read_bytes())
-        except OSError as exc:
+            _routes, clean = HOST_CONFIG_PARSERS[eco](source.read_text())
+            _write_private(target, clean.encode())
+        except (OSError, UnicodeDecodeError) as exc:
             logger.warning("could not stage host %s config %s: %s", eco, source, exc)
             continue
         staged.append((eco, target))

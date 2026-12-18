@@ -15,21 +15,24 @@ by Seatbelt (macOS) / Landlock (Linux). The child:
 State crosses the boundary as serialized files: the parent writes ``input.json``, the child writes
 ``result.json``, and appends progress lines to ``progress.ndjson`` that the parent can tail.
 
-Implement/verify turns also get a build env resolved in the parent — the ``__deps__`` caches, reused
-host build config, the target JDK and its truststore; see :mod:`centaur.sandbox.buildenv`. What the
-child needs from this machine (system read roots, toolchain dirs, PATH order, the CA bundle, env
+Implement/verify turns also get a build env resolved in the parent: the repo's
+``__deps__/<repo_key>`` cache, credential-free host build config, the target JDK and the trust
+material for the proxy's intercept CA; see :mod:`centaur.sandbox.buildenv`. What the child needs
+from this machine (system read roots, toolchain dirs, PATH order, the CA bundle, env
 such as ``DEVELOPER_DIR``) comes from the :class:`~centaur.sandbox.host.HostProfile`; the runner has
 no OS- or package-manager-specific knowledge of its own.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import shutil
 import sys
 import sysconfig
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +43,7 @@ from nono_py import (
     CapabilitySet,
     ProxyConfig,
     ProxyHandle,
+    RouteConfig,
     is_supported,
     sandboxed_exec,
     start_proxy,
@@ -54,11 +58,24 @@ from centaur.sandbox.buildenv import (  # noqa: F401
     PackageIndexes,
     resolve_shell_env,
 )
-from centaur.sandbox.buildenv.hostconfig import _stage_host_configs
+from centaur.sandbox.buildenv.credentials import CredentialRoute, endpoint_rules
+from centaur.sandbox.buildenv.hostconfig import _stage_host_configs, _write_private
+from centaur.sandbox.buildenv.java import ensure_jdk_truststore
 from centaur.sandbox.buildenv.maven import _stage_maven_settings
 from centaur.sandbox.host import HostProfile, host_profile
 
 logger = logging.getLogger(__name__)
+
+# CA env vars a build turn's tools read; all point at the runner's copy of the proxy's bundle
+# (system roots plus the intercept CA).
+_CA_ENV_VARS: tuple[str, ...] = (
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+)
+_CREDENTIAL_FORMATS: dict[str, str] = {"basic": "Basic {}", "bearer": "Bearer {}"}
 
 
 class SandboxError(RuntimeError):
@@ -88,17 +105,18 @@ class AgentTurn:
     * ``max_output_bytes`` — truncation bound on the returned stdout/stderr (a returned-output
       limit, not a memory guard: the child's streams are buffered and returned on exit).
     * ``max_file_size_bytes`` — ``RLIMIT_FSIZE`` for the child: the largest single file it writes.
-    * ``deps_root`` — the persistent ``__deps__`` cache root (implement/verify), granted read-write;
+    * ``deps_root`` — the repo's persistent ``__deps__/<repo_key>`` cache root (implement/verify),
+      granted read-write;
       when set, every cache env var points under it (see
       :func:`centaur.sandbox.buildenv.resolve_shell_env`).
     * ``java_home`` — a host JDK granted read-only and exported as ``JAVA_HOME``.
     * ``maven_build`` — the worktree has a root ``pom.xml``: the runner stages a Maven
-      ``settings.xml`` in scratch (requires ``deps_root``).
+      ``settings.xml`` in scratch (requires ``deps_root``) and builds the JDK truststore.
     * ``host_maven_settings`` / ``host_configs`` — host build-config PATHS located by the parent
       (``~/.m2/settings.xml``; ``(ecosystem, path)`` for npm/pip), read and staged into scratch by
-      :meth:`AgentTurnRunner.run`. The Maven ``settings.xml`` keeps plaintext server credentials and
-      strips encrypted/interpolated ones; npm/pip configs are copied verbatim. Paths only — no
-      secret value rides on the turn.
+      :meth:`AgentTurnRunner.run` without any credential (no ``<servers>``, auth lines or URL
+      userinfo; those credentials are the runner's proxy routes). Paths only: no secret value
+      rides on the turn.
     """
 
     module: str
@@ -215,6 +233,7 @@ def _build_capabilities(
     proxy: ProxyHandle,
     loopback_ports: tuple[int, ...] = (),
     profile: HostProfile | None = None,
+    trust_dir: Path | None = None,
 ) -> CapabilitySet:
     caps = CapabilitySet()
     profile = profile or host_profile()
@@ -234,7 +253,7 @@ def _build_capabilities(
     for root in _runtime_read_roots():
         caps.allow_path(str(root), AccessMode.READ)
     # The dirs holding git/uv (so the child can exec them; also on the child PATH). Read-only.
-    # uv-managed interpreters live under __deps__/uv-python (UV_PYTHON_INSTALL_DIR), granted below.
+    # Host uv-managed interpreters are granted read-only by the uv-python host provider.
     for bin_dir in _tool_bin_dirs():
         caps.allow_path(str(bin_dir), AccessMode.READ)
     for root in turn.read_roots:
@@ -242,11 +261,14 @@ def _build_capabilities(
     for root in turn.write_roots:
         caps.allow_path(str(_require_dir(root, "write root")), AccessMode.READ_WRITE)
     caps.allow_path(str(scratch), AccessMode.READ_WRITE)
-    # The persistent dependency caches (implement/verify only) and the selected host JDK.
+    # The repo's persistent dependency cache (implement/verify only) and the selected host JDK.
     if turn.deps_root is not None:
         caps.allow_path(str(_require_dir(turn.deps_root, "deps root")), AccessMode.READ_WRITE)
     if turn.java_home is not None:
         caps.allow_path(str(_require_dir(turn.java_home, "java home")), AccessMode.READ)
+    # The parent-owned trust material (CA bundle and JDK truststore), read-only.
+    if trust_dir is not None:
+        caps.allow_path(str(_require_dir(trust_dir, "trust dir")), AccessMode.READ)
     caps.proxy_only(proxy)
     # Alongside proxy-only (gateway) egress, allow-list the local Phoenix collector port so the
     # child can export traces over localhost. This composes with proxy_only; nothing else opens.
@@ -315,6 +337,8 @@ def _turn_shell_env(
     *,
     maven_settings: Path | None = None,
     staged_configs: Sequence[tuple[str, Path]] = (),
+    truststore: Path | None = None,
+    ca_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """``resolve_shell_env`` for ``turn`` (its deps root / JDK) plus what the runner staged."""
     return resolve_shell_env(
@@ -325,6 +349,8 @@ def _turn_shell_env(
         maven_settings=maven_settings,
         staged_configs=staged_configs,
         package_indexes=turn.package_indexes,
+        truststore=truststore,
+        ca_env=ca_env,
     )
 
 
@@ -335,6 +361,8 @@ def _child_env(
     *,
     maven_settings: Path | None = None,
     staged_configs: Sequence[tuple[str, Path]] = (),
+    truststore: Path | None = None,
+    ca_env: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """The child PROCESS env: ``shell_safe`` (also handed to the Coder shell) ∪ ``confined``.
 
@@ -348,6 +376,8 @@ def _child_env(
         proxy,
         maven_settings=maven_settings,
         staged_configs=staged_configs,
+        truststore=truststore,
+        ca_env=ca_env,
     )
     for key, value in _confined_env(turn, scratch, proxy).items():
         env.setdefault(key, value)
@@ -367,13 +397,20 @@ class AgentTurnRunner:
       and ``policy.loopback_ports`` grants loopback TCP for agent-started services / in-process test
       servers (a separate axis from the proxy allow-list — see ``_build_capabilities``).
 
-    Build credentials (Maven/npm/pip) are NOT handled here: the parent STAGES them into per-turn
-    scratch config files by :meth:`run` (see ``buildenv``), the same posture for every ecosystem
-    (Maven keeps only plaintext credentials; encrypted/interpolated ones are stripped). The sandbox
-    can read those files; the egress allow-list is what bounds any credential in them. There is
-    deliberately no reverse-proxy credential route: a route forces its upstream host into L7
-    filtering, which makes nono refuse every CONNECT to that host, breaking any other toolchain
-    (pip/uv/git) that shares it — e.g. one artifact host serving both Maven and PyPI.
+    Build credentials (Maven/npm/pip) are ``credential_routes`` resolved in the parent before the
+    runner starts (:func:`centaur.sandbox.buildenv.prepare_build_credentials`). With
+    ``build_state_dir`` (implement/verify runners), each route becomes a nono ``RouteConfig`` on its
+    registry host whose credential nono loads from a ``file://`` key in a parent-only 0700 dir
+    under ``build_state_dir/proxy`` (0600 files, removed on :meth:`close` or a failed start). The
+    proxy TLS-intercepts routed hosts (``intercept_ca_dir``; other hosts stay plain CONNECT) and
+    injects the credential only on GET/HEAD under the route's path prefix, so writes (publish,
+    deploy) get none and the turn never sees a value. There is no reverse-mode route or URL
+    rewriting: those force a host into L7 filtering and break other toolchains sharing it.
+
+    Build turns trust the intercept CA through a parent-written copy of the proxy's CA bundle (and
+    the JDK truststore built from it) in ``build_state_dir/trust/<fingerprint>``, granted READ.
+    Each proxy start mints a fresh CA, so the dir is keyed by the bundle's fingerprint: concurrent
+    runners never share or overwrite trust material. It is removed on :meth:`close`.
 
     The planner and implement tools build SEPARATE runners (tight ``plan`` profile vs. the broader
     ``implement`` profile), so the planner's proxy is never widened by implement's policy. Children
@@ -385,13 +422,20 @@ class AgentTurnRunner:
         self,
         *allowed_hosts: str,
         policy: ResolvedSandboxPolicy | None = None,
+        credential_routes: Sequence[CredentialRoute] = (),
+        build_state_dir: Path | None = None,
     ) -> None:
-        self._start(allowed_hosts, policy)
+        self._private_dir: Path | None = None
+        self._trust_dir: Path | None = None
+        self._ca_bundle: Path | None = None
+        self._start(allowed_hosts, policy, credential_routes, build_state_dir)
 
     def _start(
         self,
         allowed_hosts: Sequence[str],
         policy: ResolvedSandboxPolicy | None,
+        credential_routes: Sequence[CredentialRoute],
+        build_state_dir: Path | None,
     ) -> None:
         if not is_supported():
             raise SandboxError("nono sandbox is not supported on this platform")
@@ -408,14 +452,37 @@ class AgentTurnRunner:
             raise SandboxError("at least one allowed host is required to start the sandbox proxy")
         self._policy = policy
         self._loopback_ports = policy.loopback_ports
-        # nono's allowed_hosts proxy uses CONNECT tunneling (not TLS interception): the child does
-        # real end-to-end TLS to each listed host, verified with the system CA bundle. Hosts are
-        # matched exactly (leading-``*.`` wildcard supported). allow_all opens egress entirely (the
-        # policy escape hatch); otherwise only the explicit host list is reachable.
-        config = (
-            ProxyConfig(allow_all_hosts=True) if allow_all else ProxyConfig(allowed_hosts=hosts)
+        # nono's allowed_hosts proxy uses CONNECT tunneling: the child does real end-to-end TLS to
+        # each listed host. Hosts are matched exactly (leading-``*.`` wildcard supported).
+        # allow_all opens egress entirely (the policy escape hatch). A build runner adds
+        # interception: hosts with a credential route are TLS-intercepted, the rest stay CONNECT.
+        kwargs: dict[str, Any] = (
+            {"allow_all_hosts": True} if allow_all else {"allowed_hosts": hosts}
         )
-        self._proxy: ProxyHandle = start_proxy(config)
+        if build_state_dir is None:
+            self._proxy: ProxyHandle = start_proxy(ProxyConfig(**kwargs))
+            return
+        proxy_root = build_state_dir / "proxy"
+        proxy_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = Path(tempfile.mkdtemp(dir=proxy_root))
+        self._private_dir = private
+        try:
+            routes = _route_configs(private, credential_routes)
+            ca_dir = private / "ca"
+            ca_dir.mkdir(mode=0o700)
+            self._proxy = start_proxy(
+                ProxyConfig(**kwargs, routes=routes, intercept_ca_dir=str(ca_dir))
+            )
+        except BaseException:
+            shutil.rmtree(private, ignore_errors=True)
+            self._private_dir = None
+            raise
+        try:
+            _check_route_diagnostics(self._proxy, credential_routes)
+            self._trust_dir, self._ca_bundle = _copy_trust_bundle(self._proxy, build_state_dir)
+        except BaseException:
+            self.close()
+            raise
 
     @property
     def policy(self) -> ResolvedSandboxPolicy:
@@ -429,12 +496,25 @@ class AgentTurnRunner:
         input, result, and progress files. The caller may tail the progress file while this blocks.
 
         Before the payload is written, the turn's build config is staged into scratch (0600): for a
-        Maven build with a deps root, the ``settings.xml`` (nono proxies + host sections, plaintext
-        server credentials kept, encrypted/interpolated ones stripped); plus copies of the located
-        host npm/pip config. Those files are the ONLY place the proxy token / reused build
-        credentials land — never the payload or a shell env value.
+        Maven build with a deps root, the ``settings.xml`` (nono proxies + host sections, no
+        ``<servers>``); plus credential-free copies of the located host npm/pip config. The proxy
+        token lands only in ``settings.xml``, never the payload or a shell env value; host build
+        credentials land nowhere in the turn. A Java or Maven turn on a build runner gets the JDK
+        truststore built from the runner's CA bundle.
         """
         scratch = scratch.resolve()
+        truststore: Path | None = None
+        if (
+            self._trust_dir is not None
+            and self._ca_bundle is not None
+            and (turn.java_home is not None or turn.maven_build)
+        ):
+            truststore = ensure_jdk_truststore(self._trust_dir, turn.java_home, self._ca_bundle)
+        ca_env = (
+            {var: str(self._ca_bundle) for var in _CA_ENV_VARS}
+            if self._ca_bundle is not None
+            else {}
+        )
         maven_settings: Path | None = None
         if turn.deps_root is not None and turn.maven_build:
             maven_settings = _stage_maven_settings(
@@ -452,18 +532,24 @@ class AgentTurnRunner:
             self._proxy,
             maven_settings=maven_settings,
             staged_configs=staged,
+            truststore=truststore,
+            ca_env=ca_env,
         )
         job = {**dict(payload), "_shell_env": shell_env}
         (scratch / "input.json").write_text(json.dumps(job), encoding="utf-8")
         (scratch / "progress.ndjson").touch()
 
-        caps = _build_capabilities(turn, scratch, self._proxy, self._loopback_ports)
+        caps = _build_capabilities(
+            turn, scratch, self._proxy, self._loopback_ports, trust_dir=self._trust_dir
+        )
         env = _child_env(
             turn,
             scratch,
             self._proxy,
             maven_settings=maven_settings,
             staged_configs=staged,
+            truststore=truststore,
+            ca_env=ca_env,
         )
         try:
             exec_result = sandboxed_exec(
@@ -490,7 +576,76 @@ class AgentTurnRunner:
         )
 
     def close(self) -> None:
-        self._proxy.shutdown()
+        """Shut the proxy down and remove the credential files and this runner's trust dir."""
+        try:
+            self._proxy.shutdown()
+        finally:
+            for path in (self._private_dir, self._trust_dir):
+                if path is not None:
+                    shutil.rmtree(path, ignore_errors=True)
+            self._private_dir = self._trust_dir = self._ca_bundle = None
+
+
+def _route_configs(private: Path, routes: Sequence[CredentialRoute]) -> list[RouteConfig]:
+    """One nono ``RouteConfig`` per route, its value written to ``private/cred-<n>`` (0600).
+
+    The route's upstream is the bare registry host (no reverse-mode path or URL rewriting); the
+    credential is injected as ``Authorization`` only on GET/HEAD under the route's path prefix.
+    """
+    configs: list[RouteConfig] = []
+    for n, route in enumerate(routes):
+        key = private / f"cred-{n}"
+        _write_private(key, route.value.encode())
+        configs.append(
+            RouteConfig(
+                prefix=f"centaur-{route.ecosystem}-{n}",
+                upstream=f"https://{route.host}",
+                credential_key=f"file://{key}",
+                inject_header="Authorization",
+                credential_format=_CREDENTIAL_FORMATS[route.kind],
+                endpoint_rules=endpoint_rules(route.path_prefix),
+            )
+        )
+    return configs
+
+
+def _check_route_diagnostics(proxy: ProxyHandle, routes: Sequence[CredentialRoute]) -> None:
+    """Raise :class:`SandboxError` when nono could not load a route credential (names no value)."""
+    if not routes:
+        return
+    diagnostics = getattr(proxy, "diagnostics", None)
+    found = diagnostics() if callable(diagnostics) else []
+    labels = {f"centaur-{r.ecosystem}-{n}": r for n, r in enumerate(routes)}
+    for diag in found:
+        if diag.get("code") != "credential_not_found" and diag.get("severity") != "error":
+            continue
+        route = labels.get(str(diag.get("route_prefix", "")))
+        where = f"{route.host}{route.path_prefix}" if route else str(diag.get("route_prefix", ""))
+        raise SandboxError(
+            f"sandbox proxy could not load the credential route for {where}: {diag.get('code')}"
+        )
+
+
+def _copy_trust_bundle(proxy: ProxyHandle, state_dir: Path) -> tuple[Path | None, Path | None]:
+    """Copy the proxy's CA bundle into ``state_dir/trust/<fingerprint>``; return (dir, bundle).
+
+    The bundle (system roots plus this proxy's intercept CA) is written by the parent, so turns
+    are granted only parent-written trust material, never nono's CA dir. ``(None, None)`` when
+    the proxy exposes no bundle.
+    """
+    source = proxy.env_vars().get("SSL_CERT_FILE")
+    if not source:
+        return None, None
+    data = Path(source).read_bytes()
+    trust_root = state_dir / "trust"
+    trust_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    trust_dir = trust_root / hashlib.sha256(data).hexdigest()[:16]
+    trust_dir.mkdir(mode=0o755, exist_ok=True)
+    bundle = trust_dir / "ca-bundle.pem"
+    tmp = trust_dir / f".ca-bundle.pem.tmp-{os.getpid()}"
+    tmp.write_bytes(data)
+    os.replace(tmp, bundle)
+    return trust_dir, bundle
 
 
 def _session_diagnostics(exec_result: Any) -> dict[str, Any] | None:

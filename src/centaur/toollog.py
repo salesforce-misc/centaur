@@ -963,9 +963,10 @@ def sandbox_attributes(
     Records what the turn's sandbox actually enforced: the full reachable host set (derived hosts
     the runner always allows + the operator-additive ``egress_allow``), whether egress was opened
     entirely (the escape hatch — so an allow-all run is never silent), and the loopback ports. For
-    implement/verify turns it also records the build env: the ``__deps__`` cache root, the granted
-    ``JAVA_HOME``, whether a Maven ``settings.xml`` was staged, and the NAMES of the ecosystems
-    whose host config was reused (never any file contents, repo ids, URLs or credential values).
+    implement/verify turns it also records the build env: the repo's ``__deps__`` cache root, the
+    granted ``JAVA_HOME``, whether a Maven ``settings.xml`` was staged, and the NAMES of the
+    ecosystems whose host config was reused (never any file contents, repo ids, URLs or credential
+    values).
     ``host_os`` / ``host_providers`` name the host profile the grants came from.
 
     Best-effort: a shape mismatch returns None rather than failing the (already best-effort) record.

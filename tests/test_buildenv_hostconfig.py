@@ -84,13 +84,19 @@ def test_locate_host_config_defaults_to_the_parent_process_env(
 # ---------------------------------------------------------------------------------------
 
 
-def test_stage_host_configs_copies_npm_and_pip_private_and_skips_unknown(
+def test_stage_host_configs_writes_credential_free_npm_and_pip_and_skips_unknown(
     tmp_path: Path, scratch: Path
 ) -> None:
     npmrc = tmp_path / "host.npmrc"
-    npmrc.write_text("//registry.example/:_authToken=npm-SECRET\n")
+    npmrc.write_text(
+        "registry=https://registry.example/npm/\n"
+        "@acme:registry=https://registry.example/acme/\n"
+        "//registry.example/:_authToken=npm-SECRET\n"
+    )
     pipconf = tmp_path / "host-pip.conf"
-    pipconf.write_text("[global]\nindex-url = https://pypi.org/simple\n")
+    pipconf.write_text(
+        "[global]\nindex-url = https://u:pip-SECRET@nx.example/repository/pypi-all/simple\n"
+    )
     other = tmp_path / "cargo.toml"
     other.write_text("x")
 
@@ -99,8 +105,15 @@ def test_stage_host_configs_copies_npm_and_pip_private_and_skips_unknown(
     )
 
     assert staged == (("npm", scratch / "npmrc"), ("pip", scratch / "pip.conf"))
-    assert (scratch / "npmrc").read_text() == npmrc.read_text()
-    assert (scratch / "pip.conf").read_text() == pipconf.read_text()
+    staged_npmrc = (scratch / "npmrc").read_text()
+    assert "registry=https://registry.example/npm/" in staged_npmrc
+    assert "@acme:registry=https://registry.example/acme/" in staged_npmrc
+    assert "npm-SECRET" not in staged_npmrc
+    assert "_authToken" not in staged_npmrc
+    staged_pip = (scratch / "pip.conf").read_text()
+    assert "https://nx.example/repository/pypi-all/simple" in staged_pip
+    assert "pip-SECRET" not in staged_pip
+    assert "u:" not in staged_pip
     assert _mode(scratch / "npmrc") == 0o600
     assert _mode(scratch / "pip.conf") == 0o600
     assert sorted(p.name for p in scratch.iterdir()) == ["npmrc", "pip.conf"]
@@ -126,6 +139,46 @@ def test_host_config_env_override_vars_in_staged_order(scratch: Path) -> None:
         ("NPM_CONFIG_USERCONFIG", str(npm)),
     ]
     assert staged == {"pip", "npm"}
+
+
+# ---------------------------------------------------------------------------------------
+# worktree_ecosystems: the gating table
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("marker", "expected"),
+    [
+        ("package.json", {"npm"}),
+        ("pyproject.toml", {"pip"}),
+        ("requirements.txt", {"pip"}),
+        ("requirements-dev.txt", {"pip"}),
+        ("setup.py", {"pip"}),
+        ("setup.cfg", {"pip"}),
+        ("uv.lock", {"pip"}),
+        ("pom.xml", {"maven"}),
+    ],
+)
+def test_worktree_ecosystems_from_root_markers(
+    tmp_path: Path, marker: str, expected: set[str]
+) -> None:
+    (tmp_path / marker).write_text("x")
+    assert hostconfig.worktree_ecosystems(tmp_path) == frozenset(expected)
+
+
+def test_worktree_ecosystems_empty_without_markers_and_ignores_a_nested_pom(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "README.md").write_text("x")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "pom.xml").write_text("x")
+    assert hostconfig.worktree_ecosystems(tmp_path) == frozenset()
+
+
+def test_worktree_ecosystems_reports_every_present_ecosystem(tmp_path: Path) -> None:
+    for marker in ("package.json", "pyproject.toml", "pom.xml"):
+        (tmp_path / marker).write_text("x")
+    assert hostconfig.worktree_ecosystems(tmp_path) == frozenset({"npm", "pip", "maven"})
 
 
 def test_host_config_env_counts_an_unknown_ecosystem_as_staged(scratch: Path) -> None:

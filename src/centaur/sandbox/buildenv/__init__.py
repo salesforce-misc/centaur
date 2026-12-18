@@ -2,22 +2,21 @@
 
 Implement/verify turns get a build env (:func:`prepare_build_env`, parent side):
 
-* a persistent, centaur-owned ``<state>/__deps__`` granted read-write, with every ecosystem's cache
-  env var (``_DEPS_ENV``, Maven's ``-Dmaven.repo.local``) ALWAYS pointed into it;
-* the developer's host build config REUSED only when present (``~/.m2/settings.xml`` servers/
-  mirrors, ``.npmrc``, ``pip.conf``): deterministic parent code copies it into per-turn scratch
-  (mode 0600), merged for Maven with the nono ``<proxies>`` block only the runner can write. The
-  sandbox can read these copies; the egress allow-list is what bounds any credential in them, the
-  same posture for every ecosystem. Maven's ``settings.xml`` keeps PLAINTEXT server credentials as
-  written and STRIPS any encrypted (``{...}``) or ``${...}``-interpolated one (fail-closed, warned):
-  supporting encrypted would mean staging the ``settings-security.xml`` master key into the sandbox
-  (a far larger exposure), and interpolation can't resolve in the child — so encrypted/`${}` Maven
-  auth is a deliberate gap. Maven reaches the repository over the normal CONNECT egress proxy, like
-  pip/uv/git. There is deliberately no reverse-proxy credential route: it would force the
-  repository's host into L7 filtering and so break every other toolchain sharing it;
-* the JDK the pom targets (``java_home -v N``) granted read-only as ``JAVA_HOME``, plus a PKCS12
-  truststore of the system CA roots built once under ``__deps__/truststore`` (delete it to refresh
-  after a CA-bundle rotation).
+* a persistent, centaur-owned per-repo cache ``<state>/__deps__/<repo_key>`` granted read-write,
+  with every ecosystem's cache env var (``_DEPS_ENV``, Maven's ``-Dmaven.repo.local``) ALWAYS
+  pointed into it; no turn can write another repo's cache or ``__deps__`` itself;
+* the developer's host build config REUSED only when present and only for the worktree's
+  ecosystems (:func:`worktree_ecosystems`: ``package.json`` for npm, ``pyproject.toml`` /
+  ``requirements*.txt`` / ``setup.py`` / ``setup.cfg`` / ``uv.lock`` for pip, a root
+  ``pom.xml`` for Maven). Deterministic parent code writes a CREDENTIAL-FREE copy into per-turn
+  scratch (mode 0600): ``.npmrc`` without auth lines, ``pip.conf`` without URL userinfo and
+  ``settings.xml`` without ``<servers>``, merged for Maven with the nono ``<proxies>`` block only
+  the runner can write. The credentials themselves become nono credential routes
+  (:func:`prepare_build_credentials`, before the runner starts its proxy): the proxy TLS-intercepts
+  the registry host and adds the credential to GET/HEAD requests under the registry path, so the
+  turn never sees it and writes (publish, deploy) get none;
+* the JDK the pom targets (``java_home -v N``) granted read-only as ``JAVA_HOME``. The runner
+  builds the PKCS12 truststore (system roots plus the intercept CA) in a parent-owned dir.
 
 One module per concern: ``caches`` (``__deps__`` redirects), ``indexes`` (configurable PyPI/npm/uv),
 ``hostconfig`` (npm/pip host config), ``maven`` (``settings.xml`` + ``MAVEN_ARGS``) and ``java``
@@ -28,17 +27,27 @@ orchestrates them: :func:`prepare_build_env` resolves a turn's :class:`BuildEnv`
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import logging
+import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from centaur.sandbox.buildenv._paths import BuildEnvError
 from centaur.sandbox.buildenv.caches import _cache_env, ensure_deps_root
+from centaur.sandbox.buildenv.credentials import (
+    CredentialRoute,
+    parse_index_urls,
+    parse_maven_servers,
+    routes_for,
+)
 from centaur.sandbox.buildenv.hostconfig import (
     _HOST_CONFIGS,
+    HOST_CONFIG_PARSERS,
     _host_config_env,
     locate_host_config,
+    worktree_ecosystems,
 )
 from centaur.sandbox.buildenv.indexes import (
     PackageIndexes,
@@ -46,18 +55,16 @@ from centaur.sandbox.buildenv.indexes import (
     _pip_index_env,
     _uv_env,
 )
-from centaur.sandbox.buildenv.java import (
-    _truststore_flags,
-    ensure_jdk_truststore,
-    pom_java_release,
-)
+from centaur.sandbox.buildenv.java import _truststore_flags, pom_java_release
 from centaur.sandbox.buildenv.maven import _MAVEN_HOST_SETTINGS, _maven_args
 from centaur.sandbox.host import HostProfile, host_profile
 
 if TYPE_CHECKING:
     from nono_py import ProxyHandle
 
-    from centaur.config import Settings
+    from centaur.config import ResolvedSandboxPolicy, Settings
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "BuildEnv",
@@ -113,6 +120,8 @@ def resolve_shell_env(
     staged_configs: Sequence[tuple[str, Path]] = (),
     package_indexes: PackageIndexes | None = None,
     profile: HostProfile | None = None,
+    truststore: Path | None = None,
+    ca_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The SINGLE source of the ``shell_safe`` env: non-secret execution config for build/test.
 
@@ -131,40 +140,41 @@ def resolve_shell_env(
     * ``TMPDIR`` = the sandbox scratch dir, so ``uv``/``pip`` write temp files under a granted root.
     * CA bundle (``SSL_CERT_FILE``/``REQUESTS_CA_BUNDLE``) so TLS verifies against the system roots,
       pointing at the RESOLVED bundle (the granted target, not a symlink such as
-      ``/etc/ssl/cert.pem``). ``REQUESTS_CA_BUNDLE`` covers ``requests``/``pip``.
+      ``/etc/ssl/cert.pem``). ``REQUESTS_CA_BUNDLE`` covers ``requests``/``pip``. ``ca_env`` (the
+      runner's copy of the proxy's bundle of system roots plus the intercept CA) overrides these
+      and adds ``NODE_EXTRA_CA_CERTS``, ``CURL_CA_BUNDLE`` and ``GIT_SSL_CAINFO``.
     * the host profile's env (e.g. macOS's ``DEVELOPER_DIR``, so the ``/usr/bin`` libxcselect
       shims re-exec the real tool; rustup's ``RUSTUP_HOME``).
     * proxy ROUTING vars (see ``_PROXY_ROUTING_VARS``) so network egress goes through the proxy.
     * with ``deps_root``: every ``_DEPS_ENV`` cache var under it, ``GOFLAGS=-modcacherw``, and
-      ``MAVEN_ARGS`` (``-Dmaven.repo.local``, the file-lock flag, the truststore flags when the p12
-      exists, and ``-s <maven_settings>`` when given); ``JAVA_TOOL_OPTIONS`` carries the truststore.
-      Only plaintext Maven credentials are supported, so no ``-Dsettings.security`` / master key is
-      ever staged.
+      ``MAVEN_ARGS`` (``-Dmaven.repo.local``, the file-lock flag, the ``truststore`` flags when
+      given, and ``-s <maven_settings>`` when given); ``JAVA_TOOL_OPTIONS`` carries the truststore.
+      No ``-Dsettings.security`` / master key is ever staged. ``PIP_USE_DEPRECATED=legacy-certs``
+      makes pip verify against the CA bundle (its macOS default rejects nono's minted leaf).
     * with ``deps_root``: the Python index env from ``package_indexes`` (``[buildenv]``), when set.
       ``UV_DEFAULT_INDEX``/``UV_INDEX`` steer uv (which ignores pip.conf); ``PIP_INDEX_URL`` is set
       only when no host ``pip.conf`` was staged (a reused pip.conf keeps its own index, env would
       override config) and ``PIP_EXTRA_INDEX_URL`` is additive. Unset => the tools' public default
-      (pypi.org). ``UV_PYTHON_DOWNLOADS=never`` stops uv reaching github.com for a managed
-      interpreter: it uses a host/cached Python or fails loudly, the host-provided-toolchain rule
-      the JDK follows.
+      (pypi.org). URL userinfo is never carried. ``UV_PYTHON_DOWNLOADS=never`` stops uv reaching
+      github.com for a managed interpreter: it uses a host Python or fails loudly, the
+      host-provided-toolchain rule the JDK follows.
     * with ``deps_root``: ``npm_config_registry`` points npm's default registry at the configured
       ``[buildenv].npm_registry`` when set, else npm's public default (registry.npmjs.org). A staged
-      ``.npmrc`` still supplies ``_auth`` and scope mappings. Lockfile ``resolved`` URLs are not
-      rewritten.
+      ``.npmrc`` still supplies scope mappings. Lockfile ``resolved`` URLs are not rewritten.
     * ``JAVA_HOME`` when ``java_home`` is given; the override var of each staged host config
       (``NPM_CONFIG_USERCONFIG``/``PIP_CONFIG_FILE``) pointing at its scratch copy.
 
-    Only paths are added — the proxy token and reused npm/pip credentials live in scratch files
-    only. Every
-    path injected into ``MAVEN_ARGS``/``JAVA_TOOL_OPTIONS`` is checked space-free (:func:`
-    _require_spacefree`): those launchers split on whitespace with no quoting, so a spaced path
-    would truncate; we fail loudly instead.
+    Only paths are added: the proxy token lives in scratch files only, and host build credentials
+    never enter the turn. Every path injected into ``MAVEN_ARGS``/``JAVA_TOOL_OPTIONS`` is checked
+    space-free (:func:`_require_spacefree`): those launchers split on whitespace with no quoting,
+    so a spaced path would truncate; we fail loudly instead.
     """
     env: dict[str, str] = {"TMPDIR": str(scratch)}
     host = profile or host_profile()
     if host.ca_bundle is not None:
         env["SSL_CERT_FILE"] = str(host.ca_bundle)
         env["REQUESTS_CA_BUNDLE"] = str(host.ca_bundle)
+    env.update(ca_env or {})
     env.update(host.env)
     for key, value in proxy.env_vars().items():
         if key in _PROXY_ROUTING_VARS:
@@ -174,7 +184,10 @@ def resolve_shell_env(
         env.update(_cache_env(deps_root))
         env.update(_uv_env(indexes))
         env.update(_npm_registry_env(indexes))
-        trust = _truststore_flags(deps_root)
+        # pip's default truststore on macOS rejects nono's minted leaf certificates; legacy-certs
+        # makes pip verify against the CA bundle above (on Linux it changes nothing else).
+        env["PIP_USE_DEPRECATED"] = "legacy-certs"
+        trust = _truststore_flags(truststore)
         if trust:
             env["JAVA_TOOL_OPTIONS"] = " ".join(trust)
         env["MAVEN_ARGS"] = _maven_args(deps_root, trust, maven_settings)
@@ -193,34 +206,83 @@ def _java_home(release: int | None) -> Path | None:
     return host_profile().find_jdk(release)
 
 
-def prepare_build_env(settings: Settings, worktree: Path) -> BuildEnv:
+def _locate_host_configs(ecosystems: frozenset[str]) -> tuple[tuple[str, Path], ...]:
+    """The located host npm/pip configs whose ecosystem is in ``ecosystems``."""
+    found: list[tuple[str, Path]] = []
+    for eco, var, defaults, _name in _HOST_CONFIGS:
+        if eco in ecosystems:
+            path = locate_host_config(var, defaults)
+            if path is not None:
+                found.append((eco, path))
+    return tuple(found)
+
+
+def host_credential_routes(
+    settings: Settings, ecosystems: frozenset[str]
+) -> tuple[CredentialRoute, ...]:
+    """Every credential route in the located host configs of ``ecosystems`` and ``[buildenv]``.
+
+    Not yet filtered by any egress allow-list (see :func:`prepare_build_credentials`). An
+    unreadable or unparseable host config contributes no route.
+    """
+    routes: list[CredentialRoute] = []
+    for eco, path in _locate_host_configs(ecosystems):
+        try:
+            found, _clean = HOST_CONFIG_PARSERS[eco](path.read_text())
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("could not read host %s config %s: %s", eco, path, exc)
+            continue
+        routes.extend(found)
+    if "maven" in ecosystems:
+        maven = locate_host_config(None, _MAVEN_HOST_SETTINGS)
+        if maven is not None:
+            try:
+                routes.extend(parse_maven_servers(ET.parse(maven).getroot()))
+            except (OSError, ET.ParseError) as exc:
+                logger.warning("ignoring unparseable host Maven settings %s: %s", maven, exc)
+    be = settings.buildenv
+    indexes = [be.pypi_index] if be.pypi_index else []
+    routes.extend(parse_index_urls([*indexes, *be.pypi_extra_indexes]))
+    return tuple(routes)
+
+
+def prepare_build_credentials(
+    settings: Settings, worktree: Path, policy: ResolvedSandboxPolicy
+) -> tuple[CredentialRoute, ...]:
+    """The credential routes for a runner on ``worktree`` (parent only, before the proxy starts).
+
+    Host configs are gated on :func:`worktree_ecosystems`, parsed into routes, joined with the
+    ``[buildenv]`` index userinfo and kept only for hosts ``policy`` permits (model hosts
+    included). The values reach nono through parent-only files the runner writes.
+    """
+    routes = host_credential_routes(settings, worktree_ecosystems(worktree))
+    return routes_for(routes, policy, settings.model_hosts)
+
+
+def prepare_build_env(settings: Settings, worktree: Path, repo_key: str) -> BuildEnv:
     """Resolve a turn's build env in the parent (deterministic code, real host ``$HOME``).
 
-    Ensures ``settings.deps_dir``; takes the Java release from the root pom (``pom_java_release``:
-    ``maven.compiler.release``, else ``target``, else ``source``) — the sole JDK-selection source;
-    locates a matching JDK and (for a Java build) ensures the truststore; marks a Maven build (root
-    ``pom.xml``) and locates host ``~/.m2/settings.xml`` for it; locates host npm/pip config. Each
-    host item is presence-gated: absent means ``None``/empty, never an empty or broken entry.
+    Ensures the repo's own cache ``settings.deps_dir/<repo_key>``; takes the Java release from the
+    root pom (``pom_java_release``: ``maven.compiler.release``, else ``target``, else ``source``),
+    the sole JDK-selection source, and locates a matching JDK. Host config is gated on the
+    worktree's ecosystems (:func:`worktree_ecosystems`): a Maven build (root ``pom.xml``) locates
+    host ``~/.m2/settings.xml``; npm and pip configs are located only for an npm or pip worktree.
+    Each host item is presence-gated: absent means ``None``/empty, never an empty or broken entry.
+    The JDK truststore is built by the runner, which holds the intercept CA.
     """
-    deps_root = ensure_deps_root(settings.deps_dir)
-    maven_build = (worktree / "pom.xml").is_file()
+    deps_root = ensure_deps_root(settings.deps_dir, repo_key)
+    ecosystems = worktree_ecosystems(worktree)
+    maven_build = "maven" in ecosystems
     release = pom_java_release(worktree)
     java_home = _java_home(release)
-    if java_home is not None or maven_build:
-        ensure_jdk_truststore(deps_root, java_home)
     host_maven = locate_host_config(None, _MAVEN_HOST_SETTINGS) if maven_build else None
-    host_configs: list[tuple[str, Path]] = []
-    for eco, var, defaults, _name in _HOST_CONFIGS:
-        found = locate_host_config(var, defaults)
-        if found is not None:
-            host_configs.append((eco, found))
     be = settings.buildenv
     return BuildEnv(
         deps_root=deps_root,
         java_home=java_home,
         maven_build=maven_build,
         host_maven_settings=host_maven,
-        host_configs=tuple(host_configs),
+        host_configs=_locate_host_configs(ecosystems),
         package_indexes=PackageIndexes(
             pypi_index=be.pypi_index,
             pypi_extra_indexes=tuple(be.pypi_extra_indexes),

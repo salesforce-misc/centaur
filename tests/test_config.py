@@ -1501,7 +1501,7 @@ def test_buildenv_flows_into_prepare_build_env(tmp_path: Path) -> None:
     settings = load_settings(override)
     worktree = tmp_path / "wt"
     worktree.mkdir()
-    build = be_mod.prepare_build_env(settings, worktree)
+    build = be_mod.prepare_build_env(settings, worktree, "repo")
     assert build.package_indexes.pypi_index == "https://mirror.example/pypi/simple"
     assert build.package_indexes.npm_registry == "https://mirror.example/npm/"
 

@@ -1,4 +1,4 @@
-"""Java: the pom's target release and the system-CA PKCS12 truststore.
+"""Java: the pom's target release and the PKCS12 truststore (system roots plus intercept CA).
 
 Locating a JDK for a release is host-specific, so it lives with the host providers
 (:meth:`centaur.sandbox.host.HostProfile.find_jdk`).
@@ -10,33 +10,27 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
 from centaur.sandbox.buildenv._paths import _require_spacefree
-from centaur.sandbox.host import host_profile
 
 logger = logging.getLogger(__name__)
 
-_TRUSTSTORE_REL = Path("truststore") / "centaur-cacerts.p12"
+_TRUSTSTORE_NAME = "centaur-cacerts.p12"
 _TRUSTSTORE_PASSWORD = "changeit"  # conventional public literal, not a secret
 
 
-def _truststore_flags(deps_root: Path) -> list[str]:
-    """JVM truststore flags for the built ``__deps__`` PKCS12, or ``[]`` when it doesn't exist."""
-    p12 = deps_root / _TRUSTSTORE_REL
-    if not p12.is_file():
+def _truststore_flags(p12: Path | None) -> list[str]:
+    """JVM truststore flags for the built PKCS12 ``p12``, or ``[]`` when there is none."""
+    if p12 is None:
         return []
     return [
         f"-Djavax.net.ssl.trustStore={_require_spacefree(p12, 'JDK truststore')}",
         "-Djavax.net.ssl.trustStoreType=PKCS12",
         f"-Djavax.net.ssl.trustStorePassword={_TRUSTSTORE_PASSWORD}",
     ]
-
-
-def _system_ca_bundle() -> Path | None:
-    """The host's resolved system CA bundle (from the host profile), or ``None``."""
-    return host_profile().ca_bundle
 
 
 # Root-pom Java release properties, in precedence order.
@@ -66,34 +60,36 @@ def pom_java_release(worktree: Path) -> int | None:
 _PEM_BLOCK = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL)
 
 
-def ensure_jdk_truststore(deps_root: Path, java_home: Path | None) -> Path | None:
-    """Build ``__deps__/truststore/centaur-cacerts.p12`` from the system CA bundle once; return it.
+def ensure_jdk_truststore(trust_dir: Path, java_home: Path | None, bundle: Path) -> Path | None:
+    """Build ``trust_dir/centaur-cacerts.p12`` from the CA ``bundle`` once; return it.
 
-    Java verifies TLS against its own ``cacerts`` (it lacks private or corporate roots the system
-    bundle may carry), so a PKCS12 of the system bundle is built with ``keytool``
-    (``<java_home>/bin/keytool``, else on PATH) — one import per PEM block into a temp store, then
-    ``os.replace``'d into place. Returns the existing file without rebuilding; delete the
-    ``truststore`` dir to refresh after a bundle rotation. Public certs only.
-    Best-effort: any failure returns ``None`` and leaves no file.
+    Java verifies TLS against its own ``cacerts``, which lacks nono's intercept CA and any private
+    or corporate roots, so a PKCS12 of ``bundle`` (the system roots plus the current intercept CA)
+    is built with ``keytool`` (``<java_home>/bin/keytool``, else on PATH): one import per PEM block
+    into a temp store, then ``os.replace``'d into place. ``trust_dir`` is parent-owned, granted
+    READ to turns and keyed by the intercept CA's fingerprint, so a new CA gets a new store.
 
-    Symlink-safe: ``__deps__`` is sandbox-writable, so a turn could replace the
-    ``truststore`` dir or the target with a symlink and redirect this UNSANDBOXED parent write
-    outside the cache. We refuse to follow a symlinked truststore dir or target and assert the final
-    real path stays under ``deps_root``; a tampered path returns ``None`` without writing through
-    it.
+    An existing store is reused only when it is a regular file owned by this uid; anything else
+    (a symlink, a FIFO, another user's file) is unlinked and rebuilt, never written through.
+    Public certs only. Best-effort: any failure returns ``None`` and leaves no file.
     """
-    trust_dir = deps_root / _TRUSTSTORE_REL.parent
-    target = deps_root / _TRUSTSTORE_REL
-    # Never follow a symlinked truststore dir or target (a sandbox turn could plant one to redirect
-    # this parent write outside deps_root). lstat does not follow the final component.
-    if trust_dir.is_symlink() or target.is_symlink():
-        logger.warning("refusing to write JDK truststore through a symlink under %s", trust_dir)
+    target = trust_dir / _TRUSTSTORE_NAME
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not inspect the JDK truststore: %s", exc)
         return None
-    if target.is_file():
-        return target
-    bundle = _system_ca_bundle()
-    if bundle is None:
-        return None
+    else:
+        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+            return target
+        logger.warning("rebuilding the JDK truststore %s: not a regular file owned by us", target)
+        try:
+            target.unlink()
+        except OSError as exc:
+            logger.warning("could not remove the JDK truststore: %s", exc)
+            return None
     keytool: str | None = None
     if java_home is not None and (java_home / "bin" / "keytool").is_file():
         keytool = str(java_home / "bin" / "keytool")
@@ -104,14 +100,6 @@ def ensure_jdk_truststore(deps_root: Path, java_home: Path | None) -> Path | Non
     try:
         blocks = _PEM_BLOCK.findall(bundle.read_text(encoding="utf-8", errors="replace"))
         if not blocks:
-            return None
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # The dir may have been created/replaced since the lstat check above; re-verify it is not a
-        # symlink and its real path is exactly <deps_root>/truststore, so the os.replace below
-        # cannot land outside the cache.
-        expected = deps_root.resolve() / _TRUSTSTORE_REL.parent
-        if trust_dir.is_symlink() or trust_dir.resolve() != expected:
-            logger.warning("refusing to write JDK truststore outside the cache: %s", trust_dir)
             return None
         tmp.unlink(missing_ok=True)
         for i, pem in enumerate(blocks):

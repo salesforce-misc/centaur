@@ -15,6 +15,10 @@ credential check (``model_api_key``) resolves the key of every DISTINCT provider
 ``[llm.gateway].api_key_command``) is set (it runs parent-side) — never the value. The
 ``llm_backend`` check reports the backend (native, or the gateway's ``[llm.gateway].base_url``).
 
+The ``build_credentials`` check lists the proxy credential routes the host build configs would
+yield (host, path prefix, ecosystem, credential kind; hosts outside the ``implement`` egress
+allow-list as dropped) and the worktree markers that gate each ecosystem, never a value.
+
 The ``host`` check reports the detected host profile (OS and toolchain providers; see
 :mod:`centaur.sandbox.host`). An unrecognized Linux distro still runs, on the generic Linux profile,
 and is reported ``ready`` with a warning.
@@ -65,6 +69,9 @@ from centaur.config import (
     model_provider,
     run_secret_command,
 )
+from centaur.sandbox.buildenv import host_credential_routes
+from centaur.sandbox.buildenv.credentials import routes_for
+from centaur.sandbox.buildenv.hostconfig import _ECOSYSTEM_MARKERS
 from centaur.sandbox.host import host_profile
 
 CheckStatus = Literal["ready", "failed", "skipped"]
@@ -131,6 +138,7 @@ async def run_preflight(
     results["git"] = _executable("git")
     results["gh"] = _executable("gh")
     results["identities"] = _identities(settings)
+    results["build_credentials"] = _build_credentials(settings)
 
     results["llm_backend"] = _llm_backend(settings)
     results["model_api_key"] = _model_api_key(settings)
@@ -263,6 +271,36 @@ def _identities(settings: Settings) -> CheckResult:
                 parts.append("ssh_key missing")
         segments.append("; ".join(parts))
     return CheckResult("failed" if failed else "ready", " | ".join(segments))
+
+
+def _build_credentials(settings: Settings) -> CheckResult:
+    """The proxy credential routes the host build configs would yield, never their values.
+
+    Parses every located host config (npm, pip, Maven) and the ``[buildenv]`` index URLs against
+    the ``implement`` egress policy: each kept route is listed as ``ecosystem host path (kind)``
+    and each host outside the allow-list as dropped. Names the worktree markers that gate each
+    ecosystem. ``skipped`` when no host config yields a route.
+    """
+    try:
+        policy = settings.sandbox.resolve("implement")
+    except ValueError as exc:
+        return CheckResult("failed", f"{type(exc).__name__}: {exc}")
+    routes = host_credential_routes(settings, frozenset(eco for eco, _ in _ECOSYSTEM_MARKERS))
+    gating = "; ".join(f"{eco} with {', '.join(markers)}" for eco, markers in _ECOSYSTEM_MARKERS)
+    if not routes:
+        return CheckResult("skipped", f"no host build credentials (routes gate on: {gating})")
+    try:
+        derived = settings.model_hosts
+    except (KeyError, ValueError):  # an invalid model config is reported by the model checks
+        derived = ()
+    kept = routes_for(routes, policy, derived)
+    lines = [f"{r.ecosystem} {r.host}{r.path_prefix or '/'} ({r.kind})" for r in kept]
+    lines += [
+        f"{r.ecosystem} {r.host}{r.path_prefix or '/'} dropped: not in egress allow-list"
+        for r in routes
+        if r not in kept
+    ]
+    return CheckResult("ready", f"{'; '.join(lines)} | routes gate on: {gating}")
 
 
 def _llm_backend(settings: Settings) -> CheckResult:

@@ -97,9 +97,9 @@ def uv_python_detect(facts: HostFacts) -> bool:
 def uv_python_contribute(facts: HostFacts) -> Contribution:
     """Grant the host's uv-managed interpreters read-only and put each one's bin on the PATH.
 
-    The build env points uv's own install dir at ``__deps__`` for writes, so uv would not find a
-    host interpreter by itself. With their bin dirs on the PATH (after the system ``/usr/bin``),
-    ``uv venv`` and ``uv sync`` find them as ordinary interpreters and never need a download.
+    Turns cannot write here, and the build env sets ``UV_PYTHON_DOWNLOADS=never``. With their bin
+    dirs on the PATH (after the system ``/usr/bin``), ``uv venv`` and ``uv sync`` find them as
+    ordinary interpreters and never need a download.
     """
     root = _uv_python_dir(facts)
     assert root is not None

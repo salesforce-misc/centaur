@@ -829,7 +829,6 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for var in ("NPM_CONFIG_USERCONFIG", "PIP_CONFIG_FILE", "GIT_CONFIG_GLOBAL"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(buildenv, "_java_home", lambda _release: None)
-    monkeypatch.setattr(buildenv, "ensure_jdk_truststore", lambda *_a, **_k: None)
     return home
 
 
@@ -861,19 +860,21 @@ async def test_turn_carries_persistent_deps_root_and_scratch_is_removed(
     result = await _run(settings, _state(remote), runner)
     assert result.status == "ok"
     assert runner.turns
+    repo_deps = settings.deps_dir / workspace.repo_name(remote)
     for turn in runner.turns:
-        assert turn.deps_root == settings.deps_dir
+        # The repo's own cache under __deps__, never __deps__ itself.
+        assert turn.deps_root == repo_deps
         # No host .m2/settings.xml and no pom -> nothing reused, and the turn still ran.
         assert turn.host_maven_settings is None
         assert turn.maven_build is False
         assert turn.java_home is None
-    # __deps__ persists across turns/runs; every per-turn scratch is gone.
-    assert settings.deps_dir.is_dir()
+    # The repo's cache persists across turns/runs; every per-turn scratch is gone.
+    assert repo_deps.is_dir()
     for scratch in runner.scratches:
         assert not scratch.exists()
-    # The prompt's sandbox protocol names the persistent dependency cache.
+    # The prompt's sandbox protocol names the repo's dependency cache.
     for payload in runner.payloads:
-        assert str(settings.deps_dir) in payload["sandbox_protocol"]
+        assert str(repo_deps) in payload["sandbox_protocol"]
 
 
 async def test_sandbox_protocol_names_the_configured_npm_registry(
@@ -941,7 +942,7 @@ async def test_implement_turnlog_records_deps_root(tmp_path: Path, temp_home: Pa
     for row in rows:
         sandbox = row["sandbox"]
         assert "sandbox" not in row["attributes"]
-        assert sandbox["deps_root"] == str(settings.deps_dir)
+        assert sandbox["deps_root"] == str(settings.deps_dir / workspace.repo_name(remote))
         assert sandbox["maven_settings"] is False
 
 

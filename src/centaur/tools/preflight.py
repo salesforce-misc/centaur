@@ -30,7 +30,10 @@ async def centaur_preflight(
     ``llm_backend``), that every agent model (plan, review, impl, impl_review, verify, judge)
     matches the ``[llm].backend`` id form (reported offline as ``<id> -> <provider> via
     <backend>``), that each in-use provider's key resolves from its own ``api_key_command`` or env
-    var, and that the sandbox, ``git``, and ``gh`` are available. All of that is offline; with
+    var, and that the sandbox, ``git``, and ``gh`` are available. ``build_credentials`` lists each
+    proxy credential route the host build configs would yield (host, path prefix, ecosystem,
+    credential kind, never the value), the hosts dropped for lying outside the implement egress
+    allow-list, and the worktree markers that gate each ecosystem. All of that is offline; with
     ``check_reasoning`` it also runs the live, parent-side reasoning-effort sentinel (a baseline
     then an effort request per distinct (model, effort) pair), otherwise ``reasoning`` is skipped.
 

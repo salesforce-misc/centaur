@@ -187,7 +187,7 @@ async def _run_turn(
     # The repo guide is the task-independent cache in state.db's repo_guide table (keyed by
     # repo), which implement populated; verify reads the same. None when discovery found nothing.
     guide = state.get_repo_guide(settings.state_db, session.manifest.repo_key)
-    build = prepare_build_env(settings, worktree.path)
+    build = prepare_build_env(settings, worktree.path, session.manifest.repo_key)
     turn = AgentTurn(
         module=_VERIFY_CHILD,
         model_base_url=mt.base_url,
