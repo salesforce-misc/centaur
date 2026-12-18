@@ -1,0 +1,295 @@
+(() => {
+  "use strict"
+
+  const $ = id => document.getElementById(id)
+  const icon = name => `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`
+  const html = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  const num = n => String(n).padStart(2, "0")
+  const repo = "https://github.com/salesforce-misc/centaur"
+  const menu = document.querySelector(".menu")
+
+  const root = document.documentElement
+  const themeToggle = $("theme-toggle")
+  const systemTheme = matchMedia("(prefers-color-scheme: dark)")
+  function applyTheme(theme) {
+    root.dataset.theme = theme
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#1b1b19" : "#faf9f4"
+    const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+    themeToggle.setAttribute("aria-label", label)
+    themeToggle.title = label
+    themeToggle.innerHTML = icon(theme === "dark" ? "sun" : "moon")
+  }
+  applyTheme(root.dataset.theme)
+  themeToggle.hidden = false
+  systemTheme.addEventListener("change", event => {
+    if (root.hasAttribute("data-auto-theme")) applyTheme(event.matches ? "dark" : "light")
+  })
+  themeToggle.onclick = () => {
+    delete root.dataset.autoTheme
+    applyTheme(root.dataset.theme === "dark" ? "light" : "dark")
+    try { localStorage.setItem("centaur-theme", root.dataset.theme) } catch {}
+  }
+
+  function expand(open) {
+    menu.setAttribute("aria-expanded", String(open))
+    menu.setAttribute("aria-label", open ? "Close navigation" : "Open navigation")
+    menu.innerHTML = icon(open ? "close" : "menu")
+    $("navigation").classList.toggle("open", open)
+  }
+  menu.onclick = () => {
+    const open = menu.getAttribute("aria-expanded") !== "true"
+    expand(open)
+    if (open) navLinks[0].focus({preventScroll: true})
+  }
+  document.addEventListener("click", e => {
+    if (!e.composedPath().includes(menu) && menu.getAttribute("aria-expanded") === "true") expand(false)
+  })
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      expand(false)
+      menu.focus()
+    }
+  })
+  const navLinks = [...$("navigation").querySelectorAll("a")]
+  function highlightSection() {
+    const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1
+    const active = atEnd ? navLinks.at(-1) : navLinks.filter(a => $(a.hash.slice(1)).getBoundingClientRect().top <= 150).pop()
+    for (const link of navLinks) {
+      if (link === active) link.setAttribute("aria-current", "location")
+      else link.removeAttribute("aria-current")
+    }
+  }
+  window.addEventListener("scroll", highlightSection, { passive: true })
+  highlightSection()
+
+  function copyButton(name) {
+    return `<button class="copy" type="button" aria-label="Copy ${name}">${icon("copy")}<span>Copy</span></button>`
+  }
+
+  document.addEventListener("click", async event => {
+    const button = event.target.closest("button.copy")
+    if (!button) return
+    const source = button.closest("[data-copy]").querySelector(".copy-text")
+    try {
+      await navigator.clipboard.writeText(source.textContent)
+    } catch {
+      const selection = window.getSelection()
+      selection.selectAllChildren(source)
+      if (!document.execCommand("copy")) {
+        $("status").textContent = "Text selected. Use your device’s copy command."
+        button.innerHTML = icon("copy") + "<span>Selected</span>"
+        return
+      }
+      selection.removeAllRanges()
+    }
+    $("status").textContent = "Copied to clipboard"
+    button.innerHTML = icon("check") + "<span>Copied</span>"
+    clearTimeout(button.reset)
+    button.reset = setTimeout(() => {
+      button.innerHTML = icon("copy") + "<span>Copy</span>"
+      $("status").textContent = ""
+    }, 1700)
+  })
+
+  function codeBlock(language, source) {
+    const markup = html(source)
+      .replace(/(^|\s)(uv|export|centaur|claude|read|sqlite3|docker compose|SELECT|FROM|ORDER BY|LIMIT)(?=\s|$)/gm, '$1<span class="cmd">$2</span>')
+      .replace(/^(\[[a-z.]+\])$/gm, '<span class="toml">$1</span>')
+    return `<div class="snippet" data-copy>
+      <div class="snippet-top"><span>${icon("terminal")}${language}</span>${copyButton(language)}</div>
+      <pre><code class="copy-text">${markup}</code></pre>
+    </div>`
+  }
+
+  const setup = [
+    {
+      title: "Install centaur",
+      intro: `Start in your Python project. Install <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, Git and the <a href="https://cli.github.com/">GitHub CLI</a> first. Sign in with <code>gh auth login</code>.`,
+      language: "Terminal",
+      code: 'uv tool install --python 3.12 \\\n  git+https://github.com/salesforce-misc/centaur.git\nexport PATH="$(uv tool dir --bin):$PATH"',
+      note: "This installs centaur from GitHub in its own environment. Your project needs its own Python interpreter."
+    },
+    {
+      title: "Configure OpenRouter",
+      intro: `Create an <a href="https://openrouter.ai/settings/keys">OpenRouter key</a>. Run these commands in Bash or Zsh, paste the key at the hidden prompt and press Enter.`,
+      language: "Terminal",
+      code: 'printf "OpenRouter key> " && read -rs OPENROUTER_API_KEY && \\\n  export OPENROUTER_API_KEY && centaur configure openrouter',
+      note: "Keep this terminal open. centaur prints the config path and leaves existing files untouched. Keep the key out of chat and config files."
+    },
+    {
+      title: "Allow Python downloads",
+      intro: "Add this section to the printed config file, usually <code>~/.config/centaur/config.toml</code>. If it exists, extend the list.",
+      language: "config.toml",
+      code: '[sandbox.implement]\negress_allow = ["pypi.org", "files.pythonhosted.org"]',
+      note: "<strong>PyPI</strong> lists packages and <strong>files.pythonhosted.org</strong> serves them. This allow-list covers implementation and verification across projects using this config. OpenRouter is allowed automatically."
+    },
+    {
+      title: "Connect your harness",
+      intro: "Using Claude Code? Register centaur in your Python project, then launch Claude from the same terminal so it inherits your key.",
+      language: "Terminal",
+      code: "claude mcp add centaur -- centaur mcp\nclaude",
+      note: "For another MCP client, use <code>centaur mcp</code> over stdio and make <code>OPENROUTER_API_KEY</code> available to the server process."
+    },
+    {
+      title: "Check your setup",
+      intro: "Send this prompt to your coding harness before starting a task.",
+      language: "Prompt",
+      code: "Run centaur_preflight. Report failed checks and confirm the build allow-list includes pypi.org and files.pythonhosted.org. Stop there.",
+      note: "Look for <code>ready: true</code>. Preflight checks the local configuration and allow-list. It doesn’t spend model credits or download packages."
+    }
+  ]
+
+  // A roving tab stop keeps each tab list to one stop in the keyboard order.
+  function tabs(list, panel, labels, render) {
+    const buttons = labels.map((label, i) => {
+      const button = document.createElement("button")
+      button.type = "button"
+      button.id = list.id + "-" + i
+      button.setAttribute("role", "tab")
+      button.setAttribute("aria-controls", panel.id)
+      button.innerHTML = label
+      button.onclick = () => activate(i)
+      button.onkeydown = event => {
+        const next = { ArrowUp: i-1, ArrowLeft: i-1, ArrowRight: i+1, ArrowDown: i+1, Home: 0, End: labels.length-1 }[event.key]
+        if (next === undefined) return
+        event.preventDefault()
+        activate((next + labels.length) % labels.length, true)
+      }
+      list.appendChild(button)
+      return button
+    })
+    function activate(index, focus = false) {
+      buttons.forEach((tab, i) => {
+        tab.tabIndex = index === i ? 0 : -1
+        tab.setAttribute("aria-selected", String(index === i))
+      })
+      panel.setAttribute("aria-labelledby", buttons[index].id)
+      render(index)
+      if (focus) buttons[index].focus()
+    }
+    activate(0)
+    return activate
+  }
+
+  const openStep = tabs($("steps"), $("step-panel"),
+    setup.map(({title}, i) => `<span>${num(i+1)}</span>${title}${icon("arrow")}`),
+    i => {
+      const { title, intro, language, code, note } = setup[i]
+      const end = i === setup.length-1
+      $("step-panel").innerHTML = `
+        <div class="step-heading"><h3>${title}</h3><span>${num(i+1)} / ${num(setup.length)}</span></div>
+        <p>${intro}</p>${codeBlock(language, code)}<p class="note">${note}</p>
+        <div class="step-foot">
+          <button class="prev" ${i === 0 ? "hidden" : ""}>${icon("arrow")} Back</button>
+          ${end ? `<a class="next" href="#tools">Explore tools ${icon("arrow")}</a>` :
+            `<button class="next">Next step ${icon("arrow")}</button>`}
+        </div>`
+      const jump = index => {
+        openStep(index)
+        $("step-panel").focus({ preventScroll: true })
+        if (matchMedia("(max-width: 780px)").matches) $("step-panel").scrollIntoView({ block: "start" })
+      }
+      $("step-panel").querySelector(".prev").onclick = () => jump(i-1)
+      if (!end) $("step-panel").querySelector(".next").onclick = () => jump(i+1)
+    }
+  )
+
+  const compact = matchMedia("(max-width: 780px)")
+  function orientSteps() {
+    $("steps").setAttribute("aria-orientation", compact.matches ? "horizontal" : "vertical")
+  }
+  orientSteps()
+  compact.addEventListener("change", orientSteps)
+
+  const tools = window.centaurTools
+  const toolSelect = document.querySelector(".tool-picker select")
+  const labels = tools.map(tool => {
+    const name = "centaur_" + tool.id
+    toolSelect.add(new Option(name, tool.id))
+    return `<span>${name}</span>${icon("arrow")}`
+  })
+  const openTool = tabs($("tool-tabs"), $("tool-panel"), labels, index => {
+    const {id, title, summary, prompt, stages} = tools[index]
+    const file = id.startsWith("manifest_") ? "manifest" : id
+    toolSelect.value = id
+    $("tool-panel").innerHTML = `
+      <div class="tool-heading">
+        <h3>${title}</h3>
+        <a class="source" href="${repo}/blob/main/src/centaur/tools/${file}.py">Source ${icon("external")}</a>
+      </div>
+      <p>${summary}</p>
+      <div class="prompt" data-copy>
+        <div><span>Example prompt</span>${copyButton("example prompt")}</div>
+        <p class="copy-text">${html(prompt)}</p>
+      </div>
+      <ol class="stations" aria-label="How centaur_${id} works">${stages.map((stage, n) => `
+        <li><div class="station-art">${window.centaurMachine(stage.icon, id + "-" + n)}</div>
+          <b>${stage.label}</b><p>${stage.detail}</p></li>`).join("")}
+      </ol>`
+  })
+  toolSelect.onchange = () => openTool(toolSelect.selectedIndex)
+
+  // This is an illustrated example. Each tool link opens its entry on this page.
+  const stages = [
+    {
+      name: "Plan", client: "Claude Code", tool: "plan",
+      title: "Start with a request",
+      text: "Ask Claude Code to create CLI-42 and plan the new flag. Once the plan is approved, close the chat. centaur keeps the requirements and plan."
+    },
+    {
+      name: "Build", client: "Codex", tool: "implement",
+      title: "Pick up the approved plan",
+      text: "Tell Codex to implement CLI-42. centaur loads the plan, writes the code and tests, and commits the change on a local branch."
+    },
+    {
+      name: "Verify", client: "MCP script", tool: "verify",
+      title: "Let a script check the work",
+      text: "Your script asks centaur to verify CLI-42 against the requirements. If the verdict isn’t a pass, the script stops and shows you what to take back to Codex."
+    },
+    {
+      name: "Land", client: "Claude Code", tool: "land",
+      title: "Review the result and open a PR",
+      text: "Back in Claude Code, ask for the latest verdict and review the diff. When you’re ready, ask it to land CLI-42. centaur pushes the branch and opens a pull request."
+    }
+  ]
+  const handoffPanel = $("handoff-panel")
+  const showStage = tabs($("handoff-tabs"), handoffPanel,
+    stages.map(s => `<strong>${s.name}</strong><span>${s.client}</span>`),
+    i => {
+      const stage = stages[i]
+      const last = i === stages.length - 1
+      $("handoff-art").dataset.stage = i
+      handoffPanel.innerHTML = `
+        <div>
+          <h3>${stage.title}</h3>
+          <p>${stage.text}</p>
+          <a class="source" href="#tools"><code>centaur_${stage.tool}</code> ${icon("arrow")}</a>
+        </div>
+        <button type="button" class="next">${last ? "Start over" : "Next step"} ${icon("arrow")}</button>`
+      handoffPanel.querySelector("a").onclick = () => {
+        openTool(tools.findIndex(tool => tool.id === stage.tool))
+      }
+      handoffPanel.querySelector("button").onclick = () => showStage(last ? 0 : i + 1, true)
+    }
+  )
+  document.querySelector(".handoff").hidden = false
+
+  $("sqlite").innerHTML = codeBlock("Terminal", 'sqlite3 -readonly -header -column \\\n  "${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" \\\n  \'SELECT tool, manifest_id AS task, status, duration_ms\n   FROM toollog ORDER BY id DESC LIMIT 10;\'')
+  const compose = `services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_WORKING_DIR: /mnt/data
+    volumes:
+      - phoenix_data:/mnt/data
+volumes:
+  phoenix_data: {}`
+  $("compose-download").href = "data:application/yaml;charset=utf-8," + encodeURIComponent(compose + "\n")
+  $("compose").innerHTML = codeBlock("compose.yaml", compose)
+  $("phoenix").innerHTML = codeBlock("Terminal", "docker compose up -d")
+  $("tracing").innerHTML = codeBlock("config.toml", "[observability]\nenabled = true")
+})()

@@ -1,0 +1,488 @@
+@font-face {
+  font-family: "Newsreader";
+  font-weight: 200 800;
+  src: url("./assets/fonts/newsreader.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: italic;
+  font-weight: 200 800;
+  src: url("./assets/fonts/newsreader-italic.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "DM Sans";
+  font-weight: 100 1000;
+  src: url("./assets/fonts/dm-sans.woff2") format("woff2");
+  font-display: swap;
+}
+:root {
+  --paper: #faf9f4;
+  --ink: #201f1b;
+  --ink-2: #494943;
+  --muted: #66665e;
+  --hair: #cfcec5;
+  --wash: #f3f2eb;
+  --orange: #f4531c;
+  --rust: #b73909;
+  --serif: "Newsreader", Georgia, serif;
+  --sans: "DM Sans", Arial, sans-serif;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --mast: 79px;
+  scroll-padding-top: var(--mast);
+  scroll-behavior: smooth;
+  font-family: var(--sans);
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #1b1b19;
+  --ink: #f4f1e7;
+  --ink-2: #c9c7bc;
+  --muted: #b4b3a9;
+  --hair: #484842;
+  --wash: #21211e;
+  --orange: #ff763c;
+  --rust: #ff9560;
+}
+* {box-sizing: border-box}
+body, figure, h1, h2, h3, p, ol, pre {margin: 0}
+body {font-size: 17px; line-height: 1.58}
+p {color: var(--ink-2); text-wrap: pretty}
+a {text-decoration: none; color: inherit}
+p a, details a {text-decoration: underline; text-decoration-color: #9e9b8d; text-underline-offset: 3px}
+strong {font-weight: 650; color: var(--ink)}
+button, select {font: inherit; color: inherit}
+button {border: none; background: none; padding: 0}
+button:not(:disabled), summary, select {cursor: pointer}
+button, a {transition: color .16s, background .16s, transform .16s, border-color .16s}
+a:hover, summary:hover {color: var(--rust)}
+:focus-visible {outline: 3px solid var(--rust); outline-offset: 4px}
+::selection {color: #181815; background: #ffbd95}
+[hidden] {display: none !important}
+svg {display: block}
+.icon {flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round}
+.sr, .icons, .skip:not(:focus) {position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap}
+.skip:focus {position: fixed; z-index: 8; top: 12px; left: 10%; padding: 5px 20px; background: var(--paper)}
+.shell {width: min(86%, 1216px); margin-inline: auto}
+h1, h2 {font-family: var(--serif); font-weight: 500; line-height: 1.01; letter-spacing: -.043em; text-wrap: balance}
+h1 em, h2 em {font-weight: 450; color: #e74b12; letter-spacing: -.043em}
+h2 {font-size: clamp(3em, 4.55vw, 4.2em)}
+h3 {font-size: 1.36rem; letter-spacing: -.035em; line-height: 1.23; font-weight: 650}
+code {font: .86em/1.45 var(--mono); letter-spacing: -.025em}
+:is(p, dd, td) code {color: var(--ink); padding: .1em .25em; background: #28231d0e; border-radius: 3px; overflow-wrap: anywhere}
+.mast {position: sticky; z-index: 6; top: 0; border-bottom: 1px solid var(--hair); background: var(--paper)}
+.mast-inner, nav, .repo-link, .wordmark, .actions, .actions>*, .text-link, footer .shell, footer a {display: flex; align-items: center}
+.mast-inner {justify-content: space-between; height: calc(var(--mast) - 1px)}
+.mast-actions {display: flex; align-items: center; gap: 20px}
+#theme-toggle {display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair)}
+#theme-toggle:hover {color: var(--rust); border-color: currentColor; background: var(--wash)}
+.wordmark {letter-spacing: -.063em; line-height: 1; font-size: 1.85rem; font-weight: 750; color: var(--ink)}
+nav {gap: clamp(15px, 6vw - 51px, 34px)}
+nav a, .repo-link {font-size: .93rem; font-weight: 550; letter-spacing: -.012em}
+nav a[aria-current] {color: var(--rust)}
+.repo-link {gap: 9px; font-weight: 650}
+.repo-link>:first-child {width: 20px; height: 20px}
+.repo-link>:last-child {width: 14px; height: 14px; stroke-width: 2}
+.menu {display: none}
+.hero {position: relative; display: grid; align-items: center; grid-template-columns: 49% 51%; padding-block: clamp(52px, 4.6vw, 80px) clamp(64px, 5.1vw, 88px)}
+.intro {position: relative; z-index: 1}
+.overline, .section-id, h3 small, .prompt>div>span, .snippet-top>span, .step-heading>span {
+  display: flex; align-items: center; gap: 11px; font: 500 12px/1.4 var(--mono);
+  text-transform: uppercase; letter-spacing: .085em; color: var(--ink-2);
+}
+.stripe {background: repeating-linear-gradient(-63deg, var(--orange) 0 3px, transparent 3px 5px); width: 30px; height: 13px}
+.open-source {display: contents}
+.slash {color: var(--muted)}
+h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99; letter-spacing: -.048em}
+.intro p {max-width: 26em; font-size: clamp(1.05rem, 1.42vw, 1.24rem); line-height: 1.52; letter-spacing: -.016em}
+.actions {gap: 13px; margin-top: 34px}
+.actions>* {height: 55px; gap: 10px; font-size: 16px; padding: 0 23px; border-radius: 7px; font-weight: 625; justify-content: center; letter-spacing: -.015em}
+.actions .icon {height: 22px; width: 22px}
+.actions .outbound {margin-left: 9px; height: 15px; width: 15px; stroke-width: 2}
+.primary {background: var(--ink); color: #fff}
+.primary:hover {background: #3b3934; color: white; transform: translateY(-2px)}
+.pypi {color: #56554e; border: 1px solid #bdbcb2}
+.pypi small {font-size: 12px; font-weight: 550; background: #eae9e1; color: #626159; padding: 2px 7px; border-radius: 4px; letter-spacing: 0}
+.factory, .drawing {position: relative}
+.factory {isolation: isolate; background: var(--paper); align-self: center; display: grid; justify-items: end}
+.factory img {height: auto; display: block; width: 96%; position: relative; mix-blend-mode: multiply}
+.factory::before, .drawing::before {
+  content: ""; position: absolute; inset: -11% -10% -10% -12%;
+  background-image: linear-gradient(30deg, transparent 49%, #71665026 50%, transparent 51%),
+                    linear-gradient(-30deg, transparent 49%, #71665026 50%, transparent 51%);
+  background-size: 64px 37px; background-position: center;
+  mask-image: radial-gradient(ellipse, #000 12%, transparent 73%);
+}
+.section {border-top: 1px solid var(--hair); padding: clamp(68px, 6.3vw, 102px) 0}
+.quickstart, .architecture, .observability, .faq {background: var(--wash)}
+.benefits {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.5%; margin-block: 0; padding-block: 34px;
+  border-top: 1px solid var(--hair);
+}
+.benefits dt {display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; letter-spacing: -.025em}
+.benefits .icon {color: var(--rust); stroke-width: 1.7}
+.benefits dd {margin: 8px 0 0; font-size: .94rem; line-height: 1.5; color: var(--ink-2); text-wrap: pretty}
+.section>.shell {position: relative}
+.section>.shell:before, .section>.shell:after {
+  content: ""; position: absolute; top: calc(-1 * clamp(68px, 6.3vw, 102px) - 7px);
+  width: 13px; height: 13px; background:
+    linear-gradient(#77766e 0 0) center / 100% 1px no-repeat,
+    linear-gradient(#77766e 0 0) center / 1px 100% no-repeat;
+}
+.section>.shell:before {left: -6px}
+.section>.shell:after {right: -6px}
+.section-id {margin-bottom: 24px; gap: 14px; color: #504e46}
+.section-id span {color: var(--rust); font-weight: 600; display: inline-flex; gap: 13px; align-items: center}
+.section-id span::after {content: ""; width: 33px; height: 1px; background: var(--orange)}
+.workflow .section-summary {max-width: 44em}
+.handoff {margin-top: 34px}
+.handoff-view {overflow: hidden; display: flex; justify-content: center}
+#handoff-art {flex: none; width: 100%}
+#handoff-art > svg {display: block; width: 100%; height: auto}
+#handoff-art .handoff-ticket {transform-box: view-box; transform: translateX(0)}
+#handoff-art[data-stage="1"] .handoff-ticket {transform: translateX(25%)}
+#handoff-art[data-stage="2"] .handoff-ticket {transform: translateX(50%)}
+#handoff-art[data-stage="3"] .handoff-ticket {transform: translateX(75%)}
+#handoff-art[data-stage="0"] .signal-0,
+#handoff-art[data-stage="1"] .signal-1,
+#handoff-art[data-stage="2"] .signal-2,
+#handoff-art[data-stage="3"] .signal-3 {--lamp: var(--art-accent)}
+@media (prefers-reduced-motion: no-preference) {
+  #handoff-art, #handoff-art .handoff-ticket {transition: transform .5s cubic-bezier(.2,.72,.25,1)}
+}
+#handoff-tabs {display: grid; grid-template-columns: repeat(4, minmax(0, 1fr))}
+#handoff-tabs button {position: relative; padding: 12px 2px 17px; border-bottom: 1px solid var(--hair)}
+#handoff-tabs button::before {content: ""; position: absolute; inset: auto 0 100%; aspect-ratio: 280 / 238}
+#handoff-tabs strong {display: block; font-size: 1.23rem; letter-spacing: -.025em}
+#handoff-tabs span {display: block; font-size: .97rem; color: var(--ink-2)}
+#handoff-tabs button:hover strong, #handoff-tabs [aria-selected=true] strong {color: var(--rust)}
+#handoff-tabs [aria-selected=true] {border-color: var(--orange); box-shadow: inset 0 -2px var(--orange)}
+#handoff-panel {
+  display: flex; align-items: center; justify-content: space-between; gap: 32px;
+  padding: 26px 32px; background: var(--wash); border-radius: 0 0 8px 8px;
+}
+#handoff-panel h3 {font-size: 1.25rem}
+#handoff-panel p {margin-block: 6px; font-size: 1rem; max-width: 47em}
+#handoff-panel .source {color: var(--rust); gap: 5px}
+#handoff-panel .source code {font-size: .86rem}
+#handoff-panel .source:hover {color: var(--ink)}
+#handoff-panel .source .icon {transform: rotate(90deg)}
+#handoff-panel .next {flex: none}
+.quickstart {padding-top: clamp(54px, 4.6vw, 76px)}
+.quickstart>.shell::before, .quickstart>.shell::after {top: calc(-1 * clamp(54px, 4.6vw, 76px) - 7px)}
+.quick-grid {display: grid; grid-template-columns: .78fr 1.22fr; gap: 6%; align-items: start}
+.quick-intro>p {max-width: 22em; margin-top: 10px; font-size: 1.07em}
+.model-options {display: grid; grid-template-columns: repeat(3, 1fr); gap: 5%; margin: 36px 0 0; padding-top: 24px; border-top: 1px solid var(--hair)}
+.model-options dt {font-weight: 650; letter-spacing: -.02em}
+.model-options dd {margin: 5px 0 0; color: var(--ink-2); font-size: .94rem; line-height: 1.5; text-wrap: pretty}
+.steps {margin-top: 23px; display: grid}
+.steps button, .tool-tabs button {display: flex; align-items: center; text-align: left}
+.steps button {border-top: 1px solid var(--hair); padding-block: 14px; gap: 17px; font-weight: 550; letter-spacing: -.013em}
+.steps button:last-child {border-bottom: 1px solid var(--hair)}
+.steps button span {font: 13px var(--mono); color: var(--muted)}
+.steps button[aria-selected=true], .steps button[aria-selected=true] span {color: var(--rust)}
+.steps .icon, .tool-tabs .icon {margin-left: auto; opacity: 0; transform: translateX(-5px); transition: opacity .18s, transform .18s}
+button[aria-selected=true] .icon, .steps button:hover .icon, .tool-tabs button:hover .icon {opacity: 1; transform: translateX(0)}
+.steps button[aria-selected=true] .icon {color: var(--orange)}
+.step-panel {background: var(--paper); border: 1px solid var(--hair); border-radius: 10px; padding: clamp(23px, 2.65vw, 39px); display: flex; flex-direction: column; min-height: 431px; scroll-margin-top: 15px}
+.step-panel p {margin: 13px 0 0; font-size: 1rem}
+.step-heading,.step-foot,.snippet-top,.tool-heading,.prompt>div, summary {display: flex; align-items: center; justify-content: space-between; gap: 10px}
+.step-heading h3 {font-size: 1.55rem}
+.step-heading>span {color: var(--muted); flex: none}
+.snippet {margin: 22px 0 6px; border-radius: 7px; background: #252621; font: .94rem/1.65 var(--mono); color: #f9f7ef; overflow: hidden}
+.snippet-top {padding: 10px 17px; border-bottom: 1px solid #ffffff24}
+.snippet-top>span {color: #d6d5c9; font-size: 11px}
+.snippet .icon {color: #ff8a4c}
+.copy, .next, .prev, .source {display: inline-flex; align-items: center; gap: 7px; font: 550 .85rem/1.4 var(--sans)}
+.copy {padding: 4px 0 4px 6px; font-size: .81rem}
+.copy .icon {color: currentColor; width: 16px}
+.copy:hover, .prev:hover {color: var(--rust)}
+.snippet .copy {color: #e4e4db}
+.snippet .copy:hover {color: #ff995d}
+pre {white-space: pre-wrap; overflow-wrap: anywhere; padding: 21px 20px; font: inherit; tab-size: 2}
+pre code {font: inherit}
+.cmd, .toml {color: #ff9c65}
+.step-panel .note {color: var(--muted); font-size: .93rem}
+.step-foot {margin-top: auto; padding-top: 25px}
+.next {border-bottom: 1px solid; margin-left: auto; color: var(--rust); font-size: .96rem}
+.prev .icon {transform: rotate(180deg)}
+.next:hover {color: var(--ink)}
+.section-summary {margin-top: 12px; font-size: 1.1em}
+.tool-grid, .steering {display: grid; grid-template-columns: 278px 1fr}
+.tool-grid {margin-top: 38px; border-block: 1px solid var(--hair)}
+.tool-rail {border-right: 1px solid var(--hair); padding: 24px 22px 24px 0}
+.tool-tabs {display: grid}
+.tool-tabs button {font: .885rem/1.5 var(--mono); letter-spacing: -.03em; padding: 13px; border-radius: 4px}
+.tools .section-summary {max-width: 50em}
+.example-note {margin-top: 12px; font-size: .96rem}
+.tool-tabs button[aria-selected=true] {background: #ffe3d1; color: #932a04}
+.tool-tabs button:hover:not([aria-selected=true]) {background: var(--wash)}
+.tool-tabs button:focus-visible {position: relative; z-index: 2; outline-offset: 0}
+.tool-tabs button:nth-child(8) {margin-top: 26px; position: relative}
+.tool-tabs button:nth-child(8)::before {content: ""; position: absolute; left: 0; right: 0; top: -14px; border-top: 1px solid var(--hair)}
+.tool-picker {display: none}
+.tool-panel {padding: 35px 0 36px clamp(30px, 4.7vw, 70px)}
+.tool-panel h3 {font-size: clamp(1.55rem, 2.25vw, 2rem)}
+.tool-panel>p {margin-top: 8px; max-width: 42em; font-size: 16px}
+.source {flex: none}
+.source .icon, .text-link .icon {width: 15px; height: 15px}
+.prompt {border-left: 3px solid var(--orange); padding: 15px 23px 19px; margin: 23px 0 29px; background: var(--wash)}
+.prompt>div>span {font-size: 11px; color: var(--rust); letter-spacing: .12em}
+.prompt p {margin-top: 6px; font-size: 1.04em; color: var(--ink); overflow-wrap: anywhere; font-variant-ligatures: none}
+.stations {display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); text-align: center; gap: 3.5%; list-style: none; padding: 0}
+.station-art {position: relative; margin-bottom: 15px}
+.station-art svg {margin: auto; width: clamp(125px, 13vw, 181px); height: auto}
+.stations li:not(:last-child) .station-art::before {
+  content: ""; position: absolute; top: 58%; width: 39%; right: -25%; border-top: 1px dashed #89887e;
+}
+.stations li:not(:last-child) .station-art::after {
+  content: ""; position: absolute; top: calc(58% - 3px); right: -25%; border: solid #89887e;
+  border-width: 1px 1px 0 0; transform: rotate(45deg); width: 6px; height: 6px;
+}
+.stations b {font-size: 17px; letter-spacing: -.025em}
+.stations p {margin-top: 5px; font-size: .92rem; line-height: 1.48; max-width: 16em; margin-inline: auto}
+.steering {padding-top: 30px; grid-template-rows: auto 1fr; place-items: start}
+.steering .text-link {margin-top: 10px; color: var(--rust); border-color: currentColor}
+.steering .text-link:hover {color: var(--ink)}
+.steering p {grid-column: 2; grid-row: 1 / 3; padding-left: clamp(30px, 4.7vw, 70px); font-size: 1rem; max-width: 55em}
+.steering q {font-weight: 550; color: var(--ink)}
+.split {display: grid; align-items: center; grid-template-columns: 46% 48%; justify-content: space-between}
+.split.reverse {grid-template-columns: 48% 46%}
+.reverse .chapter-text {order: 2}
+.chapter-text>p {font-size: 1.08em; max-width: 29em; margin-top: 18px}
+.key {list-style: none; padding: 0; margin-block: 25px; counter-reset: item}
+.key li {counter-increment: item; position: relative; padding: 8px 0 8px 44px}
+.key li::before {content: counter(item, decimal-leading-zero); position: absolute; left: 0; top: 13px; color: var(--rust); font: 13px/1.35 var(--mono)}
+.key p {font-size: 16px; line-height: 1.45}
+.key b {display: block; margin-bottom: 2px; letter-spacing: -.01em; font-weight: 650}
+.reading {display: flex; flex-wrap: wrap; gap: 14px 26px}
+.text-link {display: inline-flex; font-size: 15px; letter-spacing: -.01em; gap: 10px; font-weight: 600; border-bottom: 1px solid var(--ink); padding-bottom: 2px}
+.drawing::before {inset: -6% 0; mask-image: radial-gradient(ellipse, #000, transparent 78%)}
+.drawing>svg {position: relative; width: 100%; height: auto}
+.observability h3 {display: flex; gap: 12px; margin-block: 28px 0; align-items: center}
+h3 small {font-size: 10px; border: 1px solid #c3c1b5; border-radius: 4px; padding: 3px 6px}
+.observability h3+p {font-size: 16px; margin-top: 8px}
+details {margin-top: 13px; border-block: 1px solid var(--hair); font-size: 15px}
+summary {list-style: none; padding: 11px 5px 11px 0; font-weight: 600}
+summary::-webkit-details-marker {display: none}
+details[open] summary .icon {transform: rotate(45deg)}
+details .snippet {font-size: 13px; margin: 14px 0}
+details p {margin: 0 0 12px}
+.toolchains .section-summary {max-width: 44em}
+.toolchains table {border-collapse: collapse; margin: 34px 0 22px; width: 100%; text-align: left}
+.toolchains tr {border-bottom: 1px solid var(--hair)}
+.toolchains :is(th, td) {vertical-align: baseline; padding: 17px 0}
+.toolchains thead th {font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: .085em; color: var(--muted); padding-block: 0 12px}
+.toolchains th:first-child {width: 17%}
+.toolchains th:nth-child(2) {width: 23%}
+.toolchains tbody th {font-weight: 650}
+.toolchains td, .toolchains table+p {font-size: 1rem}
+.toolchains td:last-child, .toolchains table+p {color: var(--ink-2); text-wrap: pretty; line-height: 1.5}
+.faq-grid {display: grid; grid-template-columns: 32% 62%; justify-content: space-between}
+.faq details {margin: 0; border-bottom: 0}
+.faq details:last-child {border-bottom: 1px solid var(--hair)}
+.faq summary {font-size: 1.12rem; letter-spacing: -.02em; padding-block: 19px}
+.faq summary .icon {color: var(--rust)}
+.faq details p {font-size: 1rem; margin: -3px 0 22px; max-width: 40em}
+footer {border-top: 1px solid var(--hair)}
+footer>.shell {padding-block: 32px; gap: 32px}
+footer .wordmark {font-size: 24px; margin-right: auto}
+footer a {gap: 7px; font-size: .875rem; font-weight: 550}
+footer .icon {width: 14px}
+.up {transform: rotate(-90deg)}
+
+[data-theme="dark"] :is(h1, h2) em {color: var(--orange)}
+[data-theme="dark"] .section-id {color: var(--ink-2)}
+[data-theme="dark"] .primary {color: var(--paper)}
+[data-theme="dark"] .primary:hover {background: var(--rust)}
+[data-theme="dark"] .pypi {color: var(--ink-2); border-color: var(--hair)}
+[data-theme="dark"] .pypi small {background: #373730; color: var(--ink-2)}
+[data-theme="dark"] .factory img {filter: invert(1) hue-rotate(180deg) contrast(1.08); mix-blend-mode: screen}
+[data-theme="dark"] :is(p, dd, td) code {background: #ffffff12}
+[data-theme="dark"] .snippet {background: #10100f; outline: 1px solid var(--hair)}
+[data-theme="dark"] .tool-tabs button[aria-selected=true],
+[data-theme="dark"] .tool-picker select {background: #492819; color: #ffb488; border-color: #ab6945}
+[data-theme="dark"] h3 small {border-color: var(--hair)}
+
+@media (max-width: 1140px) {
+  .overline .open-source {display: none}
+  .shell {width: 90%}
+  .hero {padding-block: 57px 65px}
+  .factory::before {right: -5%; left: -5%}
+  h1 {font-size: 6.47vw}
+  .actions>* {padding-inline: 15px; gap: 8px}
+  .quick-grid {gap: 4%; grid-template-columns: 36% 60%}
+  .tool-grid, .steering {grid-template-columns: 250px 1fr}
+  .tool-rail {padding-right: 14px}
+  .tool-tabs button {font-size: .825rem; padding-inline: 10px}
+  .stations b {font-size: 16px}
+}
+@media (max-width: 1100px) {
+  :root {--mast: 70px}
+  .mast-inner {gap: 20px}
+  .wordmark {font-size: 26px}
+  .menu {display: flex; align-items: center; justify-content: center; width: 34px; height: 42px; font-size: 20px}
+  .mast-actions {gap: 15px}
+  nav {display: none; background: var(--paper); position: absolute; inset: 100% 0 auto; border-bottom: 1px solid var(--hair); padding: 14px 5% 24px; max-height: calc(100dvh - var(--mast)); overflow: auto}
+  nav.open {display: grid; gap: 0}
+  nav a {border-top: 1px solid var(--hair); padding-block: 12px; font-size: 1rem}
+  .benefits {grid-template-columns: repeat(2, 1fr); gap: 24px 7%}
+  .faq-grid {grid-template-columns: 35% 62%}
+}
+@media (max-width: 960px) {
+  .intro p {font-size: 16px}
+  .actions {gap: 9px; margin-top: 25px}
+  .actions>* {height: 49px; font-size: 14px; gap: 7px; padding: 0 14px}
+  .actions .outbound {margin-left: 2px}
+  .step-panel {min-height: 436px}
+  .tool-grid {display: block}
+  .steering {display: block; padding-top: 24px}
+  .steering p {padding: 0; margin-top: 8px}
+  .tool-rail {padding: 20px 0 0; border-right: 0}
+  .tool-tabs {display: none}
+  .tool-picker {display: flex; gap: 17px; align-items: center; font-weight: 600; font-size: 15px}
+  .tool-picker select {padding: 12px; font: .94rem var(--mono); color: #8b2e09; border: 1px solid #ce8564; background: #ffead9; border-radius: 4px; max-width: 100%}
+  .tool-panel {padding-left: 0; padding-top: 25px}
+  .snippet {font-size: .85rem}
+  .reverse .chapter-text {order: 0}
+  .split, .split.reverse {grid-template-columns: 51% 47%}
+  .chapter-text>p {font-size: 17px}
+}
+@media (min-width: 781px) and (max-width: 900px) {
+  .actions>* {white-space: nowrap; padding-inline: 12px}
+  .pypi small {padding-inline: 5px; font-size: 11px}
+  .actions .outbound {display: none}
+  .actions .icon {width: 19px}
+}
+@media (max-width: 780px) {
+  .shell {width: 88%}
+  :root {--mast: 64px}
+  .hero {grid-template-columns: 1fr; gap: 35px; padding-block: 52px 43px}
+  h1 {font-size: clamp(41px,12vw,78px); margin: 25px 0 16px}
+  .overline, .section-id {font-size: 11px}
+  .intro, .factory {width: min(100%, 536px); margin-inline: auto}
+  .factory {justify-items: center}
+  .factory img {width: 97%; max-width: 455px}
+  .intro p {max-width: 30em; font-size: clamp(16px, 2.65vw, 18px)}
+  .section {padding-block: 53px}
+  .section>.shell:before, .section>.shell:after {top: -60px}
+  .section-id {margin-bottom: 21px}
+  h2 {font-size: clamp(43px, 8.2vw, 59px)}
+  .quick-grid, .split, .split.reverse, .faq-grid {display: block}
+  .faq h2 {margin-bottom: 24px}
+  .faq summary {font-size: 1rem; padding-block: 16px}
+  .benefits {gap: 20px 5%; padding-block: 25px}
+  .benefits dt {font-size: 16px; gap: 6px}
+  .benefits dd {margin-top: 4px; font-size: .875rem}
+  #handoff-panel {padding: 20px; gap: 16px}
+  #handoff-tabs strong {font-size: 1.05rem}
+  #handoff-tabs span {font-size: .88rem}
+  .model-options {grid-template-columns: 1fr; margin-top: 24px; padding-top: 18px; gap: 16px}
+  .model-options dd {margin-top: 2px}
+  .toolchains table {margin-top: 22px; border-top: 1px solid var(--hair)}
+  .toolchains thead {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)}
+  .toolchains tbody tr {display: grid; grid-template-columns: 1fr auto; align-items: baseline; padding-block: 15px; gap: 5px}
+  .toolchains tbody :is(th, td) {width: auto; padding: 0}
+  .toolchains td, .toolchains table+p {font-size: .94rem}
+  .toolchains td:first-of-type {color: var(--rust); font-weight: 550}
+  .toolchains td:last-child {grid-column: 1/-1}
+  .quick-intro>p, .section-summary {margin-top: 8px; max-width: 30em; font-size: 1rem}
+  .steps {grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 23px 0 14px}
+  .steps button {justify-content: center; padding: 9px 0; border-radius: 4px; border: 1px solid var(--hair); color: transparent; font-size: 0; gap: 0}
+  .steps .icon {display: none}
+  .steps button[aria-selected=true] {color: transparent; background: var(--ink); border-color: var(--ink)}
+  .steps button[aria-selected=true] span {color: var(--paper)}
+  .step-panel {min-height: auto; padding: 19px}
+  .step-panel p {font-size: 15px}
+  .step-heading h3 {font-size: 1.27rem}
+  .step-heading>span {font-size: 11px}
+  .snippet {font-size: 13px; margin-top: 15px}
+  .snippet-top {padding: 8px 13px}
+  pre {padding: 16px 13px}
+  .step-foot {padding-top: 23px}
+  .drawing {margin: 32px auto 0; max-width: 490px}
+  .chapter-text>p {max-width: none}
+  .chapter-text h2 br {display: none}
+  .tool-grid {margin-top: 23px}
+  .prompt {padding: 12px 16px 17px}
+  .prompt p {font-size: 16px}
+  .key {margin-block: 15px 20px}
+  footer>.shell {flex-wrap: wrap; padding-block: 25px; gap: 20px}
+  footer a {font-size: 13px}
+}
+@media (max-width: 580px) {
+  .handoff {margin-top: 22px}
+  #handoff-art {width: 210%; transform: translateX(37.5%)}
+  #handoff-art[data-stage="1"] {transform: translateX(12.5%)}
+  #handoff-art[data-stage="2"] {transform: translateX(-12.5%)}
+  #handoff-art[data-stage="3"] {transform: translateX(-37.5%)}
+  .handoff-view {mask-image: linear-gradient(90deg, transparent, #000 20% 80%, transparent)}
+  #handoff-tabs button::before {display: none}
+  #handoff-tabs button {padding-block: 12px}
+  #handoff-tabs strong {font-size: 1rem}
+  #handoff-tabs span {font-size: clamp(.68rem, 3vw, .85rem); letter-spacing: -.025em}
+  #handoff-panel {display: grid; padding: 17px}
+  #handoff-panel p, .faq details p {font-size: .94rem}
+  .mast-inner, .mast-actions {gap: 11px}
+  #theme-toggle {width: 36px; height: 36px}
+  .repo-link {font-size: 14px}
+  .repo-link>:last-child {display: none}
+  .tool-picker {display: block; font-size: 0}
+  .tool-picker select {width: 100%; font-size: .93rem}
+  .tool-heading h3 {font-size: 1.36rem}
+  .tool-panel>p {font-size: 15px}
+  .stations {display: grid; grid-template-columns: 1fr; gap: 18px; text-align: left}
+  .stations li {display: grid; grid-template-columns: 29% 1fr; align-items: center; gap: 0 11px}
+  .station-art {grid-row: span 2; margin: 0 0 0 -8%}
+  .station-art svg {width: 100%}
+  .stations b {align-self: end}
+  .stations p {align-self: start; margin: 2px 0 0; max-width: none; font-size: .875rem}
+  .stations li:not(:last-child) .station-art::before, .stations li:not(:last-child) .station-art::after {display: none}
+  .actions>* {padding-inline: 13px}
+  .actions .outbound {display: none}
+  .actions .icon {width: 19px}
+  .pypi small {font-size: 11px; padding-inline: 5px}
+  .chapter-text h2 br {display: block}
+  .key li {padding-left: 32px}
+  .key p {font-size: 15px}
+  footer .wordmark {width: 100%; font-size: 22px}
+  footer .shell {justify-content: space-between}
+}
+@media (max-width: 380px) {
+  .benefits .icon {display: none}
+  .overline {gap: 7px; font-size: 10px; letter-spacing: .055em}
+  .repo-link {justify-content: center; width: 36px; height: 36px}
+  .repo-link span {display: none}
+  .actions>* {padding: 0 9px; font-size: 13px}
+  .pypi .icon {display: none}
+  .step-heading>span {display: none}
+  .tool-picker select {font-size: .8rem}
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {scroll-behavior: auto}
+  * {transition: none !important}
+}
+/* The isometric figures and tool icons share a pen and a set of material colors. */
+:root {
+  --art-ink: #24241f;
+  --art-face: #fffef7;
+  --art-shade: #e2dfd3;
+  --art-metal: #ada99e;
+  --art-accent: #ff5a20;
+  --art-glass: #f7f4ea44;
+}
+:root[data-theme="dark"] {
+  --art-ink: #efeade;
+  --art-face: #292925;
+  --art-shade: #494942;
+  --art-metal: #747269;
+  --art-accent: var(--orange);
+  --art-glass: #28282244;
+}
+.drawing .caption {font: 650 19px var(--sans); fill: var(--ink); letter-spacing: -.02em}
+.drawing .annotation {font: 14px var(--mono); fill: var(--ink-2)}
+.drawing .badge {font: 600 14px var(--mono); fill: var(--paper)}
