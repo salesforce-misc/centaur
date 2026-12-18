@@ -24,8 +24,11 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from centaur.sandbox.turnpid import write_turn_pid
+
 
 def main() -> int:
+    write_turn_pid()
     job = json.loads(Path(os.environ["CENTAUR_TURN_INPUT"]).read_text(encoding="utf-8"))
     out: dict[str, object] = {}
 

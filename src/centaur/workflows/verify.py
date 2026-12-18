@@ -10,10 +10,11 @@ The verdict is NOT a stored manifest field — it is a projection: the tool reco
 verdict in its toollog ``result`` and a turnlog row, and ``land`` reads the latest verdict back from
 that event log.
 
-verify never pushes and never commits tracked content (it reads and runs); a commit its model makes
-anyway is undone by the parent after the turn (:func:`centaur.workspace.undo_stray_commits`, content
-kept), so it can never reach ``land`` under an identity that is not the host's. The session is an
-isolated clone with its own object store, so the child works out the change itself with git against
+verify never pushes and never commits (it reads and runs): the session's git dir is parent-owned and
+granted to the turn read-only, with a private index copy in scratch (``GIT_INDEX_FILE``) so it can
+roll files back, so nothing it does reaches ``land`` under an identity that is not the host's. The
+session is an isolated clone with its own object store, so the child works out the change itself
+with git against
 the session's FIXED ``base_sha`` (carried in the payload) — stable across a carried-over local
 session and a remote reconstruction.
 """
@@ -24,7 +25,7 @@ import asyncio
 import logging
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -192,7 +193,8 @@ async def _run_turn(
         module=_VERIFY_CHILD,
         model_base_url=mt.base_url,
         model_api_key=mt.api_key,
-        read_roots=(worktree.path,),
+        # The session git dir is read-only: history is the parent's.
+        read_roots=(worktree.path, *((worktree.git_dir,) if worktree.git_dir else ())),
         write_roots=(worktree.path,),  # writable: verify runs the suite (installs, caches, builds)
         target_worktree=worktree.path,
         otlp_endpoint=settings.phoenix_endpoint if obs.enabled else None,
@@ -227,15 +229,14 @@ async def _run_turn(
     scratch_root = settings.state_dir / "scratch"
     scratch_root.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="centaur-verify-", dir=scratch_root))
-    # verify must not commit; bracket the turn so a commit the model makes anyway is undone (its
-    # content kept) rather than landed as an identity that is not the host's.
-    head_before = await asyncio.to_thread(workspace.session_head_sha, worktree)
     timer = toollog.TurnTimer()
     try:
+        # The turn's private index copy, discarded with scratch; the parent's index is untouched.
+        index = await asyncio.to_thread(workspace.copy_session_index, worktree, scratch)
+        turn = replace(turn, git_index_file=index)
         turn_result = await asyncio.to_thread(runner.run, turn, payload, scratch=scratch)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    stray_commits = await asyncio.to_thread(workspace.undo_stray_commits, worktree, head_before)
 
     status = "ok" if (turn_result.ok and turn_result.result is not None) else "error"
     _record(
@@ -248,7 +249,6 @@ async def _run_turn(
         build,
         model_id=model_id,
         reasoning_effort=effort,
-        stray_commits=stray_commits,
     )
     if status == "error":
         detail = turn_result.stderr.strip() or f"exit code {turn_result.exit_code}"
@@ -269,12 +269,10 @@ def _record(
     *,
     model_id: str,
     reasoning_effort: ReasoningEffort | None = None,
-    stray_commits: int = 0,
 ) -> None:
     """Record one verify turn as a turnlog row (+ messagelog rows). Never raises (best-effort).
 
-    ``model_id`` is verify's resolved [verify] model. ``stray_commits`` is how many commits the
-    turn made itself and the parent undid; recorded only when non-zero.
+    ``model_id`` is verify's resolved [verify] model.
     """
     settings = deps.settings
     metrics = result.metrics or {}
@@ -301,7 +299,6 @@ def _record(
             "checks": checks_summary or None,
             "exit_code": result.exit_code,
             "diagnostics": result.diagnostics,
-            "stray_commits": stray_commits or None,
         }
 
     toollog.record_turn_safe(

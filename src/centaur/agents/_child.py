@@ -68,6 +68,7 @@ from pydantic_ai.models import Model
 
 from centaur.agents.retry import ModelRetryPolicy, ModelRetryStats, TransientRetryModel
 from centaur.agents.tracing import agent_tracing
+from centaur.sandbox.turnpid import write_turn_pid
 from centaur.toollog import OUTPUT_TRUNCATED_WARNING, metrics_from_usage
 
 _log = logging.getLogger(__name__)
@@ -207,8 +208,11 @@ def load_job() -> dict[str, Any]:
 def run_child_main(run: Callable[[], Coroutine[Any, Any, int]], label: str = "agent") -> int:
     """The shared child ``main()``: run the turn; any exception -> stderr + exit 1.
 
-    The parent inspects the exit code + stderr + result.json.
+    The parent inspects the exit code + stderr + result.json. The entrypoint's pid is recorded
+    first (:func:`~centaur.sandbox.turnpid.write_turn_pid`), before any turn code runs, so the
+    parent can kill the turn's process group afterwards.
     """
+    write_turn_pid()
     try:
         return asyncio.run(run())
     except Exception as exc:  # the parent inspects exit code + stderr + result.json

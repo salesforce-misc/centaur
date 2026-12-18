@@ -12,7 +12,7 @@ import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from centaur.sandbox.host.facts import HostFacts
 
@@ -21,6 +21,18 @@ Userland = Literal["bsd", "gnu"]
 # A JDK lookup strategy: a Java feature release (17, 21, ...) -> a JDK home, or None. Strategies are
 # tried in contribution order; the first hit wins.
 JdkLookup = Callable[[int], Path | None]
+
+
+class ProcessReaper(Protocol):
+    """OS hook that finds and kills turn processes that escaped the turn's process group.
+
+    * ``enable()``: called once per parent process, before any turn runs.
+    * ``reap()``: kill (and reap) escaped turn processes; called only while no turn is in flight.
+    """
+
+    def enable(self) -> None: ...
+
+    def reap(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -37,6 +49,7 @@ class Contribution:
     * ``env``: child env vars every shell command needs (e.g. ``DEVELOPER_DIR``).
     * ``ca_bundles``: candidate system CA bundle paths, in preference order (first existing wins).
     * ``jdk_lookups``: JDK lookup strategies.
+    * ``process_reaper``: the OS hook for turn processes that escaped their group, if any.
     * ``userland``: whether the system tools are BSD or GNU flavoured.
     * ``warnings``: shown by preflight.
     """
@@ -50,6 +63,7 @@ class Contribution:
     env: dict[str, str] = field(default_factory=dict)
     ca_bundles: Sequence[str | Path] = ()
     jdk_lookups: Sequence[JdkLookup] = ()
+    process_reaper: ProcessReaper | None = None
     userland: Userland | None = None
     warnings: Sequence[str] = ()
 
@@ -68,6 +82,7 @@ class HostProfile:
     * ``ca_bundle``: the resolved system CA bundle, or ``None``.
     * ``userland``: ``bsd`` or ``gnu``.
     * ``warnings``: preflight warnings (e.g. an unrecognized Linux distro).
+    * ``process_reaper``: the OS hook for escaped turn processes, or ``None`` (macOS has none).
     """
 
     os_name: str
@@ -83,6 +98,7 @@ class HostProfile:
     userland: Userland = "gnu"
     warnings: tuple[str, ...] = ()
     jdk_lookups: tuple[JdkLookup, ...] = field(default=(), repr=False, compare=False)
+    process_reaper: ProcessReaper | None = field(default=None, repr=False, compare=False)
 
     def child_path(self, first: Sequence[Path] = (), extra_tools: Sequence[Path] = ()) -> str:
         """The child PATH: ``first``, tool dirs, pre-system dirs, ``/usr/bin``, ``/bin``, fallbacks.
@@ -142,6 +158,7 @@ def merge(
     env: dict[str, str] = {}
     ca_candidates: list[str | Path] = []
     lookups: list[JdkLookup] = []
+    reaper: ProcessReaper | None = None
     userland: Userland = "gnu"
     warnings: list[str] = []
     for _name, c in contributions:
@@ -166,6 +183,8 @@ def merge(
         env.update(c.env)
         ca_candidates += list(c.ca_bundles)
         lookups += list(c.jdk_lookups)
+        if c.process_reaper is not None:
+            reaper = c.process_reaper
         if c.userland is not None:
             userland = c.userland
         warnings += list(c.warnings)
@@ -186,4 +205,5 @@ def merge(
         userland=userland,
         warnings=tuple(warnings),
         jdk_lookups=tuple(lookups),
+        process_reaper=reaper,
     )

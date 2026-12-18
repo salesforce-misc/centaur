@@ -574,6 +574,27 @@ async def test_work_session_takes_the_lock_before_opening_and_releases_after_the
     assert fake.calls == [{"remote": TARGET, "task_id": "task-1", "base": None}]
 
 
+async def test_work_session_opens_with_the_parent_owned_gitdirs_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The session git dir lives under the parent's state dir, never under the worktrees dir.
+    from _work_session import install_fake_open
+
+    global _CURRENT
+    _CURRENT = settings = _settings(tmp_path)
+    _seed_manifest(settings)
+    fake = install_fake_open(monkeypatch, tmp_path / "wt")
+
+    @requires(Resource.WORK_SESSION)
+    async def body(task_id: str) -> Any:
+        return _requires.current_session()
+
+    await body(task_id="task-1")
+    assert fake.gitdirs == [settings.gitdirs_dir]
+    assert settings.gitdirs_dir == settings.state_dir / "gitdirs"
+    assert not settings.gitdirs_dir.is_relative_to(settings.worktrees_dir)
+
+
 async def test_work_session_pin_base_uses_the_manifest_target_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

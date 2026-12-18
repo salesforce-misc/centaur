@@ -810,3 +810,280 @@ def test_build_capabilities_grants_only_this_repos_deps_root(
     assert str(a) in written
     assert not any(_under(b, g) for g in written)
     assert str(deps) not in written
+
+
+# ---------------------------------------------------------------------------------------
+# Private per-turn git index and turn process cleanup
+# ---------------------------------------------------------------------------------------
+
+
+def test_turn_shell_env_points_git_at_the_private_index_copy(
+    scratch: Path, fake_exec: dict[str, Any]
+) -> None:
+    index = scratch / "git-index"
+    index.write_bytes(b"DIRC")
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(git_index_file=index), {"stage": "implement"}, scratch=scratch)
+    finally:
+        r.close()
+    job = json.loads(fake_exec["files"]["input.json"][0])
+    assert job["_shell_env"]["GIT_INDEX_FILE"] == str(index)
+    assert fake_exec["env"]["GIT_INDEX_FILE"] == str(index)
+
+
+def test_a_turn_without_a_private_index_leaves_git_index_file_unset(
+    scratch: Path, fake_exec: dict[str, Any]
+) -> None:
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(), {"stage": "plan"}, scratch=scratch)
+    finally:
+        r.close()
+    job = json.loads(fake_exec["files"]["input.json"][0])
+    assert "GIT_INDEX_FILE" not in job["_shell_env"]
+    assert "GIT_INDEX_FILE" not in fake_exec["env"]
+
+
+def test_the_parent_token_never_reaches_the_turn_env_or_payload(
+    scratch: Path, fake_exec: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The Linux reaper spares processes carrying this token; a turn must never inherit it.
+    monkeypatch.setenv("CENTAUR_PARENT_TOKEN", "parent-secret-token")
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(), {"stage": "implement"}, scratch=scratch)
+    finally:
+        r.close()
+    assert "parent-secret-token" not in fake_exec["files"]["input.json"][0]
+    assert "parent-secret-token" not in json.dumps(fake_exec["env"])
+
+
+def test_build_capabilities_grants_a_read_root_read_only_beside_a_writable_worktree(
+    tmp_path: Path, scratch: Path, fake_proxy: Any, recorded_caps: None
+) -> None:
+    # The session git dir rides as a read root: the turn can read history, never write it.
+    wt = (tmp_path / "wt").resolve()
+    git_dir = (tmp_path / "state" / "gitdirs" / "repo" / "task-1").resolve()
+    wt.mkdir()
+    git_dir.mkdir(parents=True)
+    caps = runner._build_capabilities(
+        _turn(read_roots=(wt, git_dir), write_roots=(wt,), target_worktree=wt),
+        scratch,
+        fake_proxy(),
+    )
+    grants: dict[str, set[Any]] = {}
+    for path, mode in caps.paths:  # type: ignore[attr-defined]
+        grants.setdefault(path, set()).add(mode)
+    assert grants[str(git_dir)] == {runner.AccessMode.READ}
+    assert runner.AccessMode.READ_WRITE in grants[str(wt)]
+
+
+def _write_pid_atomically(target: Path, pid: int) -> None:
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(str(pid))
+    os.replace(tmp, target)
+
+
+def _gone(pid: int, timeout: float = 5.0) -> bool:
+    """Whether ``pid`` no longer runs (absent, or a zombie awaiting its reaper)."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        ).stdout.strip()
+        if not state or state.startswith("Z"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.fixture
+def leader_exec(monkeypatch: pytest.MonkeyPatch, fake_proxy: Any, tmp_path: Path) -> dict[str, Any]:
+    """A fake ``sandboxed_exec`` whose 'child' is a real process-group leader.
+
+    The leader stands in for the turn's entrypoint: it writes its pid to ``CENTAUR_TURN_PID``
+    first, then backgrounds a writer in its own group and exits, as an agent's shell would.
+    ``seen["rewrite"]``, when set, is a pid the 'child' writes over the pid file afterwards.
+    """
+    import sys
+    import time
+
+    seen: dict[str, Any] = {"rewrite": None}
+    monkeypatch.setattr(runner, "is_supported", lambda: True)
+    monkeypatch.setattr(runner, "start_proxy", lambda _config: fake_proxy())
+    monkeypatch.setattr(runner, "_build_capabilities", lambda *a, **k: None)
+    bg_pid_file = tmp_path / "bg.pid"
+
+    def _exec(caps: Any, argv: list[str], **kw: Any) -> _ExecResult:
+        pid_file = Path(dict(kw["env"])["CENTAUR_TURN_PID"])
+        script = (
+            "import os, subprocess, sys, time\n"
+            "pid_file, bg_file = sys.argv[1], sys.argv[2]\n"
+            "tmp = pid_file + '.tmp'\n"
+            "open(tmp, 'w').write(str(os.getpid()))\n"
+            "os.replace(tmp, pid_file)\n"
+            "bg = subprocess.Popen(['sleep', '300'], stdin=subprocess.DEVNULL,\n"
+            "    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "open(bg_file, 'w').write(str(bg.pid))\n"
+            "time.sleep(300)\n"
+        )
+        leader = subprocess.Popen(
+            [sys.executable, "-c", script, str(pid_file), str(bg_pid_file)],
+            start_new_session=True,
+        )
+        seen["leader"] = leader
+        deadline = time.monotonic() + 10
+        while not bg_pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        seen["bg"] = int(bg_pid_file.read_text())
+        # Give the parent's watcher time to take the first value before any rewrite.
+        time.sleep(1.0)
+        if seen["rewrite"] is not None:
+            _write_pid_atomically(pid_file, seen["rewrite"])
+            time.sleep(0.5)
+        # The direct child 'exits' (nono returns) while the leader and its writer keep running.
+        return _ExecResult()
+
+    monkeypatch.setattr(runner, "sandboxed_exec", _exec)
+    return seen
+
+
+def _cleanup(*pids: int) -> None:
+    import signal
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_run_kills_the_turns_process_group_including_backgrounded_work(
+    scratch: Path, leader_exec: dict[str, Any]
+) -> None:
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(), {"stage": "implement"}, scratch=scratch)
+    finally:
+        r.close()
+    leader = leader_exec["leader"]
+    try:
+        assert leader.wait(timeout=5) is not None
+        assert _gone(leader_exec["bg"]), "a backgrounded turn process outlived the turn"
+    finally:
+        _cleanup(leader.pid, leader_exec["bg"])
+
+
+def test_a_rewritten_pid_file_cannot_redirect_the_group_kill(
+    scratch: Path, leader_exec: dict[str, Any]
+) -> None:
+    import sys
+
+    # A decoy in its own group (another session leader the operator owns): a turn that rewrites
+    # the pid file after its entrypoint's first write must not get it killed.
+    decoy = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(300)"], start_new_session=True
+    )
+    leader_exec["rewrite"] = decoy.pid
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(), {"stage": "implement"}, scratch=scratch)
+        assert decoy.poll() is None, "the decoy named by a later pid-file write was killed"
+        # The real turn group (from the first write) was still killed.
+        assert leader_exec["leader"].wait(timeout=5) is not None
+    finally:
+        r.close()
+        _cleanup(decoy.pid)
+        if "leader" in leader_exec:
+            _cleanup(leader_exec["leader"].pid, leader_exec["bg"])
+        decoy.wait(timeout=5)
+
+
+def test_a_pid_naming_the_parents_own_group_is_never_killed(
+    scratch: Path, monkeypatch: pytest.MonkeyPatch, fake_proxy: Any
+) -> None:
+    # The child names the parent's own pid: the watcher refuses it (not a separate group leader),
+    # so the parent survives to run this assertion at all.
+    monkeypatch.setattr(runner, "is_supported", lambda: True)
+    monkeypatch.setattr(runner, "start_proxy", lambda _config: fake_proxy())
+    monkeypatch.setattr(runner, "_build_capabilities", lambda *a, **k: None)
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(runner.os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+
+    def _exec(caps: Any, argv: list[str], **kw: Any) -> _ExecResult:
+        import time
+
+        _write_pid_atomically(Path(dict(kw["env"])["CENTAUR_TURN_PID"]), os.getpid())
+        time.sleep(1.0)
+        return _ExecResult()
+
+    monkeypatch.setattr(runner, "sandboxed_exec", _exec)
+    r = AgentTurnRunner("gw.example")
+    try:
+        r.run(_turn(), {"stage": "implement"}, scratch=scratch)
+    finally:
+        r.close()
+    assert os.getpgrp() not in [pgid for pgid, _sig in killed]
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="Linux subreaper")
+def test_linux_reaper_kills_an_escaped_child_without_the_parent_token(tmp_path: Path) -> None:
+    # Run in a separate interpreter so pytest itself never becomes a child subreaper.
+    import sys
+
+    script = r"""
+import json, os, subprocess, sys, time
+from centaur.sandbox.host import host_profile
+
+reaper = host_profile().process_reaper
+assert reaper is not None
+reaper.enable()
+token = os.environ["CENTAUR_PARENT_TOKEN"]
+
+def escape(env):
+    # Double fork via sh + setsid: the sleeper leaves our group and is orphaned to us.
+    out = subprocess.run(
+        ["sh", "-c", "setsid sleep 300 >/dev/null 2>&1 </dev/null & echo $!"],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    return int(out.stdout.strip())
+
+bare_env = {k: v for k, v in os.environ.items() if k != "CENTAUR_PARENT_TOKEN"}
+escaper = escape(bare_env)
+helper = escape(dict(os.environ))
+time.sleep(0.3)
+
+def ppid(pid):
+    try:
+        return int(open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1])
+    except FileNotFoundError:
+        return None
+
+orphaned_to_us = ppid(escaper) == os.getpid()
+reaper.reap()
+time.sleep(0.2)
+result = {
+    "orphaned_to_us": orphaned_to_us,
+    "escaper_gone": not os.path.exists(f"/proc/{escaper}"),
+    "helper_alive": os.path.exists(f"/proc/{helper}"),
+}
+os.kill(helper, 9)
+print(json.dumps(result))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["orphaned_to_us"] is True
+    # Killed and reaped: no zombie left behind under the subreaper.
+    assert result["escaper_gone"] is True
+    # The parent's own detached helper (carrying the token) survives.
+    assert result["helper_alive"] is True

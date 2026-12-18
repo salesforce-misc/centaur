@@ -98,6 +98,7 @@ async def _seed_session_with_change(settings: Settings, remote: str) -> workspac
         "task-1",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -113,6 +114,7 @@ async def _run_land(settings: Settings, remote: str, task_id: str = "task-1") ->
         task_id,
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -216,12 +218,17 @@ async def test_land_reconstructs_the_pushed_tree_in_a_fresh_state_dir(
         "task-1",
         repos_dir=fresh / "repos",
         worktrees_dir=fresh / "worktrees",
+        gitdirs_dir=fresh / "gitdirs",
         locks_dir=fresh / "locks",
         state_db=fresh / "state" / "state.db",
     )
     assert _rev(rebuilt.worktree.path, "HEAD") == result.pushed_sha
     assert (rebuilt.worktree.path / "widget.py").read_text() == "print('x')\n"
-    assert (rebuilt.worktree.path / ".git").is_dir()
+    # Reconstruction produces the parent-owned layout directly: the worktree .git is a gitfile.
+    assert (rebuilt.worktree.path / ".git").is_file()
+    assert rebuilt.worktree.git_dir == workspace.session_git_dir(
+        fresh / "gitdirs", workspace.repo_name(remote), "task-1"
+    )
 
 
 async def test_land_tears_down_session_when_pr_already_exists(
@@ -260,6 +267,7 @@ async def test_land_commits_outstanding_dirty_change(
         "task-1",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -279,6 +287,7 @@ async def test_land_without_a_change_errors(tmp_path: Path, _fake_gh: dict[str, 
         "task-1",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -477,6 +486,7 @@ async def test_land_tool_failure_records_error_row(
         "task-1",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -516,6 +526,7 @@ async def test_land_commit_stays_title_only(tmp_path: Path, _fake_gh: dict[str, 
         "task-1",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -737,6 +748,7 @@ def _dirty_session(settings: Settings, remote: str, task_id: str) -> workspace.W
         task_id,
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )

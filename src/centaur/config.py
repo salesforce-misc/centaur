@@ -1330,6 +1330,15 @@ class Settings:
         return self.state_dir / "worktrees"
 
     @property
+    def gitdirs_dir(self) -> Path:
+        """Root of the parent-owned work-session git dirs (``gitdirs/<repo_key>/<task_id>``).
+
+        Outside every sandbox write grant: implement and verify turns get a session's git dir
+        read-only, so a turn cannot change the config, hooks, index or refs the parent uses.
+        """
+        return self.state_dir / "gitdirs"
+
+    @property
     def deps_dir(self) -> Path:
         """Root of the persistent, centaur-owned per-repo dependency caches (``__deps__``).
 

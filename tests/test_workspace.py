@@ -873,6 +873,7 @@ def _session(tmp_path: Path) -> workspace.Worktree:
         "task-5",
         repos_dir=tmp_path / "repos",
         worktrees_dir=tmp_path / "worktrees",
+        gitdirs_dir=tmp_path / "gitdirs",
         locks_dir=tmp_path / "locks",
         state_db=tmp_path / "state" / "state.db",
     )
@@ -1060,68 +1061,6 @@ def test_shallow_worktree_is_a_detached_depth_one_isolated_clone(tmp_path: Path)
         text=True,
     ).stdout.strip()
     assert count == "4"
-
-
-# --- undo_stray_commits: the parent owns every commit ---------------------------------------------
-
-
-def _child_commit(repo: Path, name: str, *, author: str = "centaur-sandbox") -> None:
-    """Commit ``name`` the way a sandboxed child would: plain git with its own identity."""
-    (repo / name).write_text(f"{name}\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-c", f"user.name={author}", "-c", "user.email=sandbox@centaur.invalid"]
-        + ["-c", "commit.gpgsign=false", "commit", "-qm", f"child: {name}"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-    )
-
-
-def test_undo_stray_commits_is_a_no_op_when_head_did_not_move(
-    tmp_path: Path, host_identity: Path
-) -> None:
-    wt = _session(tmp_path)
-    head = workspace.session_head_sha(wt)
-    assert workspace.undo_stray_commits(wt, head) == 0
-    assert workspace.session_head_sha(wt) == head
-
-
-def test_undo_stray_commits_resets_child_commits_keeping_their_content(
-    tmp_path: Path, host_identity: Path
-) -> None:
-    wt = _session(tmp_path)
-    head = workspace.session_head_sha(wt)
-    _child_commit(wt.path, "a.py")
-    _child_commit(wt.path, "b.py")
-
-    assert workspace.undo_stray_commits(wt, head) == 2
-
-    # Back on the pre-turn commit, with the child's content still present and staged.
-    assert workspace.session_head_sha(wt) == head
-    assert (wt.path / "a.py").read_text() == "a.py\n"
-    assert (wt.path / "b.py").read_text() == "b.py\n"
-    assert workspace.worktree_has_changes(wt) is True
-
-    # The parent's own commit then records it as the host operator, not the sandbox identity.
-    assert workspace.commit_all_if_changed(wt, "feat: add a and b") is True
-    assert _log_field(wt.path, "%ae") == "operator@example.com"
-    assert _log_field(wt.path, "%ce") == "operator@example.com"
-    assert _log_field(wt.path, "%s") == "feat: add a and b"
-
-
-def test_undo_stray_commits_leaves_a_child_switched_branch_alone(
-    tmp_path: Path, host_identity: Path
-) -> None:
-    # A child that switched branches is not "rewound" (that would move another ref);
-    # push_session_branch refuses such a session anyway.
-    wt = _session(tmp_path)
-    head = workspace.session_head_sha(wt)
-    subprocess.run(["git", "checkout", "-qb", "elsewhere"], cwd=wt.path, check=True)
-    _child_commit(wt.path, "a.py")
-
-    assert workspace.undo_stray_commits(wt, head) == 0
-    assert workspace.session_head_sha(wt) != head
 
 
 # --- input validation: remotes, branches, PR urls -------------------------------------------------
@@ -1470,6 +1409,7 @@ def test_a_stored_upload_pack_manifest_row_cannot_inject_through_open_work_sessi
             "task-1",
             repos_dir=tmp_path / "repos",
             worktrees_dir=tmp_path / "worktrees",
+            gitdirs_dir=tmp_path / "gitdirs",
             locks_dir=tmp_path / "locks",
             state_db=state_db,
             base=stored.target_branch or None,
@@ -1953,6 +1893,7 @@ def test_every_remote_git_call_runs_with_the_profile_ssh_key(
         "task-9",
         repos_dir=repos,
         worktrees_dir=tmp_path / "worktrees",
+        gitdirs_dir=tmp_path / "gitdirs",
         locks_dir=locks,
         state_db=tmp_path / "state" / "state.db",
         identity=ident,

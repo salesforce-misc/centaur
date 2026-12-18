@@ -63,10 +63,10 @@ re-work loop runs ``write_tests`` (seeing the review feedback) BEFORE ``implemen
 
 The coder turns (warmup/write_tests/implement) run against the WRITABLE session checkout. Git
 credentials stay in the parent, which commits locally at ``finalize`` and never pushes. The
-parent owns every commit: each turn is bracketed by the session HEAD, and a commit the model makes
-itself is undone after the turn with its content kept
-(:func:`centaur.workspace.undo_stray_commits`), so the change is committed at ``finalize`` as the
-host (author, committer and signature).
+parent owns every commit: the session's git dir is parent-owned and granted to every turn
+read-only, with a private copy of the index in the turn's scratch (``GIT_INDEX_FILE``), so a turn
+can inspect history and roll files back but cannot commit, stash, reset or change branches. The
+change is committed at ``finalize`` as the host (author, committer and signature).
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ import contextlib
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -208,7 +208,8 @@ async def _run_stage(
         module=_IMPL_CHILD,
         model_base_url=mt.base_url,
         model_api_key=mt.api_key,
-        read_roots=(worktree.path, *extra_read_roots),
+        # The session git dir is read-only to every turn: never a write root.
+        read_roots=(worktree.path, *_git_dir_root(worktree), *extra_read_roots),
         write_roots=() if read_only else (worktree.path,),
         target_worktree=worktree.path,
         otlp_endpoint=settings.phoenix_endpoint if obs.enabled else None,
@@ -240,15 +241,14 @@ async def _run_stage(
     scratch_root = settings.state_dir / "scratch"
     scratch_root.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix=f"centaur-impl-{stage}-", dir=scratch_root))
-    # The parent owns every commit: bracket the turn so a commit the model makes itself is undone
-    # (its content kept) and finalize records it as the host instead.
-    head_before = await asyncio.to_thread(workspace.session_head_sha, worktree)
     timer = toollog.TurnTimer()
     try:
+        # The turn's private index copy, discarded with scratch; the parent's index is untouched.
+        index = await asyncio.to_thread(workspace.copy_session_index, worktree, scratch)
+        turn = replace(turn, git_index_file=index)
         result = await asyncio.to_thread(runner.run, turn, payload, scratch=scratch)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    stray_commits = await asyncio.to_thread(workspace.undo_stray_commits, worktree, head_before)
 
     status = "ok" if (result.ok and result.result is not None) else "error"
     _record(
@@ -259,7 +259,6 @@ async def _run_stage(
         timer=timer,
         status=status,
         build=build,
-        stray_commits=stray_commits,
     )
     if status == "error":
         detail = result.stderr.strip() or f"exit code {result.exit_code}"
@@ -278,12 +277,8 @@ def _record(
     timer: toollog.TurnTimer,
     status: str,
     build: BuildEnv | None = None,
-    stray_commits: int = 0,
 ) -> None:
     """Record one implement turn as a turnlog row (+ its messagelog rows). Never raises.
-
-    ``stray_commits`` is how many commits the turn made itself and the parent undid
-    (:func:`centaur.workspace.undo_stray_commits`); recorded only when non-zero.
 
     ``model_id`` is the stage's resolved model (per the nested [implement.<stage>] config). A
     skipped warmup has no row of its own: the first turn after it carries ``warmup_skipped: true``
@@ -335,10 +330,14 @@ def _record(
             "skip_reason": skip_reason or None,
             "exit_code": result.exit_code,
             "diagnostics": result.diagnostics,
-            "stray_commits": stray_commits or None,
         },
         retention_days=settings.toollog.message_retention_days,
     )
+
+
+def _git_dir_root(worktree: workspace.Worktree) -> tuple[Path, ...]:
+    """The session's parent-owned git dir as a (read-only) root, when it has one."""
+    return (worktree.git_dir,) if worktree.git_dir is not None else ()
 
 
 def _repo_key(ctx: ImplCtx) -> str | None:

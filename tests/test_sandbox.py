@@ -385,3 +385,119 @@ def test_host_profile_lets_the_agent_stack_and_build_tools_run(
     assert failed == {}
     assert ran["cat"]["out"] == "hello"
     assert ran["git_log"]["out"].endswith(" init")
+
+
+def _session_like_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """A worktree whose git dir is separate (as a work session's), with two commits."""
+    import subprocess
+
+    work = (tmp_path / "work").resolve()
+    git_dir = (tmp_path / "gitdirs" / "task-1").resolve()
+    git_dir.parent.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "-q", "-b", "task-1", f"--separate-git-dir={git_dir}", str(work)],
+        check=True,
+    )
+    ident = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    (work / "README.md").write_text("hello\n")
+    subprocess.run(["git", "-C", str(work), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(work), *ident, "commit", "-qm", "init"], check=True)
+    (work / "README.md").write_text("hello\nworld\n")
+    subprocess.run(["git", "-C", str(work), *ident, "commit", "-qam", "second"], check=True)
+    return work, git_dir
+
+
+def test_turn_git_is_read_only_with_a_private_index_inside_the_real_sandbox(
+    tmp_path: Path, real_sandbox: None
+) -> None:
+    import shutil
+
+    work, git_dir = _session_like_repo(tmp_path)
+    refs_before = (git_dir / "refs" / "heads" / "task-1").read_text()
+    index_before = (git_dir / "index").read_bytes()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    private = scratch / "git-index"
+    shutil.copyfile(git_dir / "index", private)
+    commands = {
+        "status": ["git", "status", "--short"],
+        "diff": ["git", "diff"],
+        "log": ["git", "log", "--oneline"],
+        "show": ["git", "show", "--stat", "HEAD"],
+        "blame": ["git", "blame", "README.md"],
+        "restore": ["sh", "-c", "echo broken > README.md && git restore README.md"],
+        "checkout_path": ["sh", "-c", "echo broken > README.md && git checkout -- README.md"],
+        "rolled_back": ["sh", "-c", "tail -1 README.md"],
+        "commit": ["git", "-c", "user.name=c", "-c", "user.email=c@x", "commit", "-qam", "x"],
+        "stash": ["sh", "-c", "echo dirty >> README.md && git stash"],
+        "reset": ["git", "reset", "--hard", "HEAD~1"],
+        "branch": ["git", "branch", "evil"],
+        "switch": ["git", "switch", "-c", "evil2"],
+    }
+    runner = _runner()
+    try:
+        result = runner.run(
+            _turn(
+                read_roots=(work, git_dir),
+                write_roots=(work,),
+                target_worktree=work,
+                git_index_file=private,
+                timeout_seconds=120,
+            ),
+            {"smoke": {"cwd": str(work), "commands": commands}},
+            scratch=scratch,
+        )
+    finally:
+        runner.close()
+
+    assert result.ok, result.stderr
+    assert result.result is not None
+    ran = result.result["smoke"]["commands"]
+    for name in ("status", "diff", "log", "show", "blame", "restore", "checkout_path"):
+        assert ran[name]["rc"] == 0, (name, ran[name])
+    assert ran["rolled_back"]["out"] == "world"
+    for name in ("commit", "stash", "reset", "branch", "switch"):
+        assert ran[name]["rc"] != 0, (name, ran[name])
+    # History and the parent's index are untouched by anything the turn did.
+    assert (git_dir / "refs" / "heads" / "task-1").read_text() == refs_before
+    assert (git_dir / "index").read_bytes() == index_before
+
+
+def test_a_backgrounded_writer_does_not_outlive_the_turn_inside_the_real_sandbox(
+    tmp_path: Path, real_sandbox: None
+) -> None:
+    import sys
+    import time
+
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    beat = work / "beat"
+    # stdio redirected so the probe's capture does not wait on the writer's pipes.
+    loop = f"while :; do date +%s%N > '{beat}'; sleep 0.05; done"
+    commands = {"bg": ["sh", "-c", f"( {loop} ) >/dev/null 2>&1 </dev/null &"]}
+    if sys.platform.startswith("linux"):
+        commands["setsid"] = [
+            "sh",
+            "-c",
+            f'setsid sh -c "{loop.replace(str(beat), str(beat) + "2")}" '
+            ">/dev/null 2>&1 </dev/null &",
+        ]
+    runner = _runner()
+    try:
+        result = runner.run(
+            _turn(write_roots=(work,), target_worktree=work, timeout_seconds=60),
+            {"smoke": {"cwd": str(work), "commands": commands}},
+            scratch=scratch,
+        )
+        assert result.ok, result.stderr
+        time.sleep(0.5)
+        written = {p: p.stat().st_mtime_ns for p in work.iterdir()}
+        assert beat in written, "the background writer never started"
+        time.sleep(1.0)
+        assert {p: p.stat().st_mtime_ns for p in work.iterdir()} == written, (
+            "a turn process kept writing after run returned"
+        )
+    finally:
+        runner.close()

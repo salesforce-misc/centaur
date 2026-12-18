@@ -39,10 +39,11 @@ authoritative requirements pinned below as the `requirements` section; focus hin
 <steering>, and the base sha the change is scoped against is in the `task` section. The workspace is
 a real git checkout: work out the change with `git status --porcelain`, `git diff <base_sha>`
 (working tree vs base), and `git log <base_sha>..HEAD` / `git diff <base_sha>...HEAD` (committed
-work). You may inspect with git (`show`, `blame`, `log`), but never commit, reset, checkout, stash,
-or otherwise alter tracked content or git config. The repo guide (the build/test/CI entry points +
-conventions discovered earlier, each with the paths it covers) is pinned below as the `repo_guide`
-section.
+work). You may inspect with git (`status`, `diff`, `log`, `show`, `blame`) and roll back a file a
+check dirtied with `git restore <path>` or `git checkout -- <path>`. History is read-only to you:
+commit, stash, reset and branch changes fail. Never alter tracked content or git config. The repo
+guide (the build/test/CI entry points + conventions discovered earlier, each with the paths it
+covers) is pinned below as the `repo_guide` section.
 
 Do this:
 1. Run the repo guide's check targets — prioritise the ones whose paths cover the changed files,

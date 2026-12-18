@@ -96,7 +96,6 @@ class FakeRunner:
         tests_fail_as_expected: bool = True,
         no_tests: bool = False,
         worktree: Path | None = None,
-        commits_in: frozenset[str] = frozenset(),
     ) -> None:
         self.stages: list[str] = []
         self.payloads: list[dict[str, Any]] = []
@@ -107,8 +106,6 @@ class FakeRunner:
         self._tests_fail_as_expected = tests_fail_as_expected
         self._no_tests = no_tests
         self._worktree = worktree
-        # Stages whose fake child runs ``git commit`` itself (a stray commit the parent undoes).
-        self._commits_in = commits_in
         self.policy = ResolvedSandboxPolicy()
 
     def run(self, turn: Any, payload: dict[str, Any], *, scratch: Path) -> AgentTurnResult:
@@ -181,8 +178,6 @@ class FakeRunner:
             }
         else:  # pragma: no cover
             raise AssertionError(f"unexpected stage {stage!r}")
-        if stage in self._commits_in and self._worktree is not None:
-            _sandbox_commit(self._worktree, f"{stage}: did it myself")
         out["_trace_id"] = "cafe" * 8
         return AgentTurnResult(
             exit_code=0,
@@ -204,18 +199,6 @@ class FakeRunner:
         pass
 
 
-def _sandbox_commit(worktree: Path, message: str) -> None:
-    """``git commit`` all changes as the sandbox identity, as a stray child commit would."""
-    subprocess.run(["git", "add", "-A"], cwd=worktree, check=True, capture_output=True)
-    subprocess.run(
-        ["git", "-c", "user.name=centaur-sandbox", "-c", "user.email=sandbox@centaur.invalid"]
-        + ["-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message],
-        cwd=worktree,
-        check=True,
-        capture_output=True,
-    )
-
-
 @pytest.fixture(autouse=True)
 def _model_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # Model keys are env-only; the parent never builds a model (the child does).
@@ -230,6 +213,7 @@ def _open_session(settings: Settings, state: ImplementState) -> workspace.WorkSe
         state.task_id,
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
         base=state.target_branch or None,
@@ -809,11 +793,15 @@ class RecordingRunner(FakeRunner):
         super().__init__(**kw)
         self.turns: list[Any] = []
         self.scratches: list[Path] = []
+        # The private index copy each turn saw mid-turn (None when the turn had none).
+        self.index_copies: list[bytes | None] = []
 
     def run(self, turn: Any, payload: dict[str, Any], *, scratch: Path) -> AgentTurnResult:
         assert scratch.is_dir()
         self.turns.append(turn)
         self.scratches.append(scratch)
+        index = getattr(turn, "git_index_file", None)
+        self.index_copies.append(Path(index).read_bytes() if index else None)
         return super().run(turn, payload, scratch=scratch)
 
 
@@ -1331,6 +1319,41 @@ def _context_origin(path: Path, files: dict[str, str]) -> str:
     return str(path)
 
 
+def _context_roots(turn: Any, settings: Settings) -> list[Path]:
+    """The turn's read roots beyond its session worktree and the session's parent-owned git dir."""
+    return [
+        Path(r) for r in turn.read_roots[1:] if not Path(r).is_relative_to(settings.gitdirs_dir)
+    ]
+
+
+async def test_every_turn_reads_the_session_git_dir_and_gets_a_private_index_copy(
+    tmp_path: Path,
+) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    settings = _settings(tmp_path)
+    session = _session_worktree(settings, remote)
+    runner = RecordingRunner(worktree=session)
+    result = await _run(settings, _state(remote), runner)
+    assert result.status != "error"
+
+    git_dir = workspace.session_git_dir(settings.gitdirs_dir, workspace.repo_name(remote), "task-5")
+    assert git_dir.is_dir()
+    parent_index = (git_dir / "index").read_bytes()
+    assert runner.turns
+    for stage, turn, scratch in zip(runner.stages, runner.turns, runner.scratches, strict=True):
+        # Read-only: granted as a read root, never writable by any route.
+        assert git_dir in [Path(r) for r in turn.read_roots], stage
+        for writable in (*turn.write_roots, turn.deps_root):
+            if writable is not None:
+                assert not git_dir.is_relative_to(Path(writable)), stage
+        # The turn's index is a private copy in its own scratch.
+        assert turn.git_index_file is not None, stage
+        assert Path(turn.git_index_file).parent == scratch, stage
+    assert all(copy is not None for copy in runner.index_copies)
+    # The parent's index is the authoritative one: still a valid index after the run.
+    assert parent_index[:4] == b"DIRC"
+
+
 async def test_discoverer_gets_context_checkouts_as_extra_read_roots(tmp_path: Path) -> None:
     remote = _init_origin(tmp_path / "origin")
     brain = _context_origin(tmp_path / "brain", {"NOTES.md": "handbook notes\n"})
@@ -1342,8 +1365,9 @@ async def test_discoverer_gets_context_checkouts_as_extra_read_roots(tmp_path: P
     by_stage = dict(zip(runner.stages, runner.turns, strict=True))
     discover = by_stage["discoverer"]
     assert discover.read_roots[0] == session
-    assert len(discover.read_roots) == 2
-    ctx_path = Path(discover.read_roots[1])
+    ctx_roots = _context_roots(discover, settings)
+    assert len(ctx_roots) == 1
+    ctx_path = ctx_roots[0]
     assert ctx_path not in discover.write_roots  # read-only
     assert discover.target_worktree == session
     payload = runner.payloads[runner.stages.index("discoverer")]
@@ -1351,7 +1375,7 @@ async def test_discoverer_gets_context_checkouts_as_extra_read_roots(tmp_path: P
     # Only the discoverer is grounded on context repos.
     for stage, turn in by_stage.items():
         if stage != "discoverer":
-            assert turn.read_roots == (session,), stage
+            assert _context_roots(turn, settings) == [], stage
     for stage, payload in zip(runner.stages, runner.payloads, strict=True):
         if stage != "discoverer":
             assert not payload.get("context_repos"), stage
@@ -1393,7 +1417,7 @@ async def test_failed_context_clone_does_not_fail_discover(
         result = await _run(settings, _state(remote), runner)
     assert result.status != "error"
     discover = runner.turns[runner.stages.index("discoverer")]
-    assert len(discover.read_roots) == 2
+    assert len(_context_roots(discover, settings)) == 1
     payload = runner.payloads[runner.stages.index("discoverer")]
     assert [e["repo"] for e in payload["context_repos"]] == [good]
     assert any(bad in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
@@ -1406,57 +1430,10 @@ async def test_discoverer_without_context_repos_has_no_extra_roots(tmp_path: Pat
     runner = RecordingRunner(worktree=session)
     await _run(settings, _state(remote), runner)
     discover = runner.turns[runner.stages.index("discoverer")]
-    assert discover.read_roots == (session,)
+    assert discover.read_roots[0] == session
+    assert _context_roots(discover, settings) == []
     payload = runner.payloads[runner.stages.index("discoverer")]
     assert not payload.get("context_repos")
-
-
-async def test_a_stray_child_commit_is_replaced_by_the_host_commit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The model runs `git commit` itself in the implementer turn. The parent undoes it after the
-    # turn (content kept) and finalize commits the change as the host: one commit on the base,
-    # never the sandbox identity, and the run reports that it committed. The host identity comes
-    # from a test-owned global config, so the result does not depend on who runs the test (inside
-    # a centaur sandbox, HOME's own identity is the sandbox one).
-    gitconfig = tmp_path / "host.gitconfig"
-    gitconfig.write_text("[user]\n\tname = Host Operator\n\temail = host@example.com\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
-    for var in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
-        monkeypatch.delenv(var, raising=False)
-    remote = _init_origin(tmp_path / "origin")
-    settings = _settings(tmp_path)
-    wt = _session_worktree(settings, remote)
-    runner = FakeRunner(worktree=wt, commits_in=frozenset({"implementer"}))
-    result = await _run(settings, _state(remote), runner)
-
-    assert result.committed is True
-    assert _git_log(wt, "%s") == "feat: add widget"
-    assert _git_log(wt, "%ae") == "host@example.com"
-    assert _git_log(wt, "%ae") == _git_log(wt, "%ce")
-    base = state.get_manifest(settings.state_db, "task-5")
-    assert base is not None
-    commits = subprocess.run(
-        ["git", "rev-list", "--count", f"{base.base_sha}..HEAD"],
-        cwd=wt,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert commits == "1"
-    assert (wt / "widget.py").read_text() == "print('x')\n"
-
-    implementer = [r for r in _turn_rows(settings) if r["attributes"]["stage"] == "implementer"]
-    assert implementer[0]["attributes"]["stray_commits"] == 1
-
-
-async def test_turns_without_a_stray_commit_record_none(tmp_path: Path) -> None:
-    remote = _init_origin(tmp_path / "origin")
-    settings = _settings(tmp_path)
-    wt = _session_worktree(settings, remote)
-    await _run(settings, _state(remote), FakeRunner(worktree=wt))
-    for row in _turn_rows(settings):
-        assert "stray_commits" not in row["attributes"]
 
 
 _NPM_SECRET = "npm-HOST-SECRET-7f3a"
