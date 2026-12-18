@@ -66,10 +66,10 @@ _OutputT = Any  # one of the implement types, per builder
 
 
 # Git identity in the coder HOME's ``.gitconfig``. The parent owns every commit (implement's
-# finalize), so a commit the model makes anyway is labelled as the sandbox rather than authored as
-# an identity git guesses from the hostname, and the parent replaces it (see
-# ``centaur.workspace.undo_stray_commits``). A config FILE, not ``GIT_AUTHOR_*`` env: a repo's own
-# tests that set an identity (``GIT_CONFIG_GLOBAL``, ``-c user.email``) still win, as on a dev box.
+# finalize) and the session git dir is read-only to the turn, so the identity only labels commits a
+# repo's own tests make in their own scratch repos, rather than an identity git guesses from the
+# hostname. A config FILE, not ``GIT_AUTHOR_*`` env: a repo's own tests that set an identity
+# (``GIT_CONFIG_GLOBAL``, ``-c user.email``) still win, as on a dev box.
 SANDBOX_GIT_NAME = "centaur-sandbox"
 SANDBOX_GIT_EMAIL = "sandbox@centaur.invalid"
 _SANDBOX_GITCONFIG = f"[user]\n\tname = {SANDBOX_GIT_NAME}\n\temail = {SANDBOX_GIT_EMAIL}\n"
@@ -99,10 +99,10 @@ def _coder_shell_env(shell_env: dict[str, str]) -> dict[str, str]:
     the repo and discarded when the turn ends.
 
     The HOME also gets a ``.gitconfig`` naming the sandbox identity (:data:`SANDBOX_GIT_NAME` /
-    :data:`SANDBOX_GIT_EMAIL`): the parent owns commits, so a commit the model makes anyway is
-    clearly not the operator's, instead of carrying an identity git guesses from the hostname. The
-    parent undoes any such commit and records the change itself (see
-    :func:`centaur.workspace.undo_stray_commits`).
+    :data:`SANDBOX_GIT_EMAIL`): any commit made in the sandbox (a repo's tests creating their own
+    repos) is clearly not the operator's, instead of carrying an identity git guesses from the
+    hostname. The session's own history is the parent's: its git dir is read-only to the turn,
+    and ``GIT_INDEX_FILE`` (in ``shell_env``) points git at the turn's private index copy.
     """
     env = dict(shell_env)
     scratch = Path(env.get("TMPDIR") or os.environ.get("TMPDIR", "/tmp"))
@@ -119,7 +119,7 @@ def _coder_shell_env(shell_env: dict[str, str]) -> dict[str, str]:
     try:
         (home / ".gitconfig").write_text(_SANDBOX_GITCONFIG, encoding="utf-8")
     except OSError:
-        pass  # best-effort: without it git guesses an identity, and the parent still undoes it
+        pass  # best-effort: without it git guesses an identity
     return env
 
 
@@ -252,11 +252,11 @@ tests that covered it; do not add tests asserting the removal.
 If <steering> carries REVIEW FEEDBACK, address every finding, then re-run the tests.
 
 Git: the workspace is a real git checkout of its own, and the change is scoped against the base sha
-in the `task` section. Inspect your work with `git status` and `git diff <base_sha>` (and
-`git log <base_sha>..HEAD` for anything committed). Roll back your own changes with
-`git checkout -- <path>`, `git restore` or `git reset`. Never push, never edit remotes or git
-config, and never rewrite history below the base sha; committing is optional (the harness commits
-for you).
+in the `task` section. Its history is read-only to you. Inspect your work with `git status`,
+`git diff <base_sha>`, `git log`, `git show` and `git blame` (`git log <base_sha>..HEAD` for
+anything committed). Roll back files with `git restore <path>` or `git checkout -- <path>`. You
+cannot commit, stash, reset or change branches (those fail); the harness commits for you. Never
+push or edit remotes or git config.
 
 Return:
 - summary: a short paragraph on what you implemented.
@@ -281,8 +281,8 @@ workspace (read-only for you); work out the change yourself with git in your she
 - `git show`, `git blame` — history and context for a line.
 Review EVERY file listed by `git status` and `git diff --stat <base_sha>`. Use the read-only file
 tools (`read_file`, `list_directory`, `search_files`, `find_files`) for the surrounding code a hunk
-does not show (the rest of a function, its callers, other usages). Never modify the checkout: no
-commit, reset, checkout, stash or config edits.
+does not show (the rest of a function, its callers, other usages). Never modify the checkout (its
+history is read-only to you anyway: commit, stash, reset and branch changes fail).
 
 Judge whether the change correctly and safely satisfies every acceptance criterion (AC-N). Look for:
 criteria not met, bugs or regressions, missing tests, and clear style/convention violations. Be

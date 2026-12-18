@@ -184,6 +184,10 @@ Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-mana
 
 Every agent turn runs in a kernel-enforced sandbox ([`nono`](https://pypi.org/project/nono-py/): Seatbelt on macOS, Landlock on Linux). It sees only its workspace and a scratch dir, and its network goes through an allow-list proxy that permits only your model provider. centaur makes every commit and push itself, on the host, as you.
 
+A task's git history is centaur's, not the agent's. The session's git dir lives under `<state>/gitdirs/`, outside every sandbox write grant; implement and verify turns read it and get a private copy of the index, so they can inspect history (`status`, `diff`, `log`, `show`, `blame`) and roll files back (`git restore`, `git checkout -- <path>`) but cannot commit, stash, reset or switch branches. The worktree's `.git` is a pointer the agent can rewrite, so centaur never reads it: every git call it makes names the git dir explicitly. Nested repositories and submodules in the worktree are never descended into, so a config planted in one cannot run code on the host; a nested repository the base does not have is refused at commit. A checkout from before this layout (with a `.git` directory inside it) is refused: remove it, and the next run reconstructs it from the remote branch.
+
+After each turn centaur kills the turn's process group; on Linux it also finds and kills processes that escaped the group (it is a child subreaper) once no turn is running. On macOS a process that calls `setsid` can outlive its turn and keep write access to the worktree and the repo's dependency cache until it is killed, and on Linux such a process lives until no turn is running. That is a gap in content integrity between turns (for example an edit after verify and before land), not a way to run code on the host.
+
 To let a build reach a package index, allow its hosts:
 
 ```toml

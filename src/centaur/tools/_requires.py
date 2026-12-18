@@ -258,6 +258,7 @@ async def _work_session(call: _Call, values: Mapping[Resource, object]) -> Async
         manifest.task_id,
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=locks_dir,
         state_db=settings.state_db,
         base=base,

@@ -21,6 +21,16 @@ material for the proxy's intercept CA; see :mod:`centaur.sandbox.buildenv`. What
 from this machine (system read roots, toolchain dirs, PATH order, the CA bundle, env
 such as ``DEVELOPER_DIR``) comes from the :class:`~centaur.sandbox.host.HostProfile`; the runner has
 no OS- or package-manager-specific knowledge of its own.
+
+After every turn the runner SIGKILLs the turn's process group (the entrypoint records its pid in
+``CENTAUR_TURN_PID`` before any turn code runs; only that first write is trusted), so backgrounded
+work does not outlive the turn. Where the host profile has a process reaper (Linux: a child
+subreaper) it also kills turn processes that escaped the group with ``setsid``, once no turn is in
+flight. This is hygiene, not the security boundary (the parent-owned session git dir is): on macOS
+a ``setsid`` process can outlive the turn with write access to the worktree and
+``__deps__/<repo_key>`` until killed, and on Linux one lives until the parent is quiescent. That
+is a content-integrity gap between turns (for example an edit between verify and land), not host
+code execution.
 """
 
 from __future__ import annotations
@@ -30,9 +40,12 @@ import json
 import logging
 import os
 import shutil
+import signal
 import sys
 import sysconfig
 import tempfile
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +130,10 @@ class AgentTurn:
       :meth:`AgentTurnRunner.run` without any credential (no ``<servers>``, auth lines or URL
       userinfo; those credentials are the runner's proxy routes). Paths only: no secret value
       rides on the turn.
+    * ``git_index_file`` — a private copy of the work session's index in scratch
+      (:func:`centaur.workspace.copy_session_index`), exported to the shell env as
+      ``GIT_INDEX_FILE`` so the turn can roll files back while the session git dir (granted as a
+      read root) stays read-only.
     """
 
     module: str
@@ -137,6 +154,7 @@ class AgentTurn:
     host_maven_settings: Path | None = None
     host_configs: tuple[tuple[str, Path], ...] = ()
     package_indexes: PackageIndexes | None = None
+    git_index_file: Path | None = None
 
 
 @dataclass
@@ -313,6 +331,8 @@ def _confined_env(turn: AgentTurn, scratch: Path, proxy: ProxyHandle) -> dict[st
         "CENTAUR_TURN_PROGRESS": str(scratch / "progress.ndjson"),
         # Where the child writes its model metrics for the parent's toollog (best-effort).
         "CENTAUR_TURN_METRICS": str(scratch / "metrics.json"),
+        # Where the entrypoint records its pid first thing, for the turn's process-group kill.
+        "CENTAUR_TURN_PID": str(scratch / _TURN_PID_FILE),
         # The model provider's per-turn key; the provider is reached through the proxy.
         "CENTAUR_MODEL_KEY": turn.model_api_key,
     }
@@ -340,8 +360,11 @@ def _turn_shell_env(
     truststore: Path | None = None,
     ca_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """``resolve_shell_env`` for ``turn`` (its deps root / JDK) plus what the runner staged."""
-    return resolve_shell_env(
+    """``resolve_shell_env`` for ``turn`` (its deps root / JDK) plus what the runner staged.
+
+    A turn with a private index copy also gets ``GIT_INDEX_FILE`` pointing at it.
+    """
+    env = resolve_shell_env(
         scratch,
         proxy,
         deps_root=turn.deps_root,
@@ -352,6 +375,9 @@ def _turn_shell_env(
         truststore=truststore,
         ca_env=ca_env,
     )
+    if turn.git_index_file is not None:
+        env["GIT_INDEX_FILE"] = str(turn.git_index_file)
+    return env
 
 
 def _child_env(
@@ -444,6 +470,7 @@ class AgentTurnRunner:
     ) -> None:
         if not is_supported():
             raise SandboxError("nono sandbox is not supported on this platform")
+        _enable_reaper()
         policy = policy or ResolvedSandboxPolicy()
         allow_all = policy.allow_all_egress
         # Derived (always-allowed) hosts + the policy's additive egress list, deduped, order-stable.
@@ -568,18 +595,26 @@ class AgentTurnRunner:
             truststore=truststore,
             ca_env=ca_env,
         )
+        watcher = _TurnPidWatcher(scratch / _TURN_PID_FILE)
+        _turn_started()
         try:
-            exec_result = sandboxed_exec(
-                caps,
-                [sys.executable, "-B", "-m", turn.module],
-                cwd=str(scratch),
-                timeout_secs=turn.timeout_seconds,
-                env=env,
-                inherit_env=False,
-                max_file_size_bytes=turn.max_file_size_bytes,
-            )
-        except (RuntimeError, ValueError) as exc:
-            raise SandboxError(f"sandboxed agent turn could not run: {exc}") from exc
+            watcher.start()
+            try:
+                exec_result = sandboxed_exec(
+                    caps,
+                    [sys.executable, "-B", "-m", turn.module],
+                    cwd=str(scratch),
+                    timeout_secs=turn.timeout_seconds,
+                    env=env,
+                    inherit_env=False,
+                    max_file_size_bytes=turn.max_file_size_bytes,
+                )
+            except (RuntimeError, ValueError) as exc:
+                raise SandboxError(f"sandboxed agent turn could not run: {exc}") from exc
+            finally:
+                _kill_turn_group(watcher.leader())
+        finally:
+            _turn_finished()
 
         stdout = _truncate(exec_result.stdout, turn.max_output_bytes)
         stderr = _truncate(exec_result.stderr, turn.max_output_bytes)
@@ -605,6 +640,105 @@ class AgentTurnRunner:
                     shutil.rmtree(path, ignore_errors=True)
             self._private_dir = self._trust_dir = self._ca_bundle = None
             self._intercepting = False
+
+
+_TURN_PID_FILE = "turn.pid"
+# How long the watcher waits for the entrypoint's pid; the entrypoint writes it before anything
+# else, so this only bounds interpreter start-up.
+_TURN_PID_DEADLINE_SECONDS = 30.0
+_TURN_PID_POLL_SECONDS = 0.01
+
+
+class _TurnPidWatcher:
+    """Capture the turn entrypoint's pid from its FIRST write to ``CENTAUR_TURN_PID``.
+
+    The entrypoint writes the file atomically before any turn code runs, so the first value that
+    parses is ours; any later rewrite (by turn code) is ignored. The pid is kept only if it leads
+    its own process group, distinct from the parent's, so a forged value cannot name the parent.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+        self._pid: int | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="turn-pid-watcher", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _watch(self) -> None:
+        deadline = time.monotonic() + _TURN_PID_DEADLINE_SECONDS
+        while not self._stop.is_set() and time.monotonic() < deadline:
+            try:
+                pid = int(self._path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                time.sleep(_TURN_PID_POLL_SECONDS)
+                continue
+            try:
+                leads_group = os.getpgid(pid) == pid and pid != os.getpgrp()
+            except OSError:
+                leads_group = False
+            if leads_group:
+                self._pid = pid
+            else:
+                logger.warning("turn pid %s is not a separate process-group leader; skipping", pid)
+            return
+
+    def leader(self) -> int | None:
+        """Stop watching; the captured group leader, or ``None`` (logged) when there is none."""
+        self._stop.set()
+        self._thread.join()
+        if self._pid is None:
+            logger.warning("no turn pid was captured; the turn's process group is not killed")
+        return self._pid
+
+
+def _kill_turn_group(pgid: int | None) -> None:
+    """SIGKILL the turn's process group (backgrounded work included); a gone group is fine."""
+    if pgid is None:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+_turns_lock = threading.Lock()
+_turns_in_flight = 0
+_reaper_enabled = False
+
+
+def _enable_reaper() -> None:
+    """Enable the host's process reaper (Linux subreaper) once per process, if it has one."""
+    global _reaper_enabled
+    reaper = host_profile().process_reaper
+    with _turns_lock:
+        if reaper is None or _reaper_enabled:
+            return
+        reaper.enable()
+        _reaper_enabled = True
+
+
+def _turn_started() -> None:
+    global _turns_in_flight
+    with _turns_lock:
+        _turns_in_flight += 1
+
+
+def _turn_finished() -> None:
+    """Drop the in-flight count; at zero, reap escaped turn processes (never a running turn's)."""
+    global _turns_in_flight
+    with _turns_lock:
+        _turns_in_flight -= 1
+        if _turns_in_flight or not _reaper_enabled:
+            return
+        reaper = host_profile().process_reaper
+        if reaper is None:
+            return
+        try:
+            reaper.reap()
+        except OSError as exc:  # hygiene only; never fail the turn over it
+            logger.warning("reaping escaped turn processes failed: %s", exc)
 
 
 def _route_configs(

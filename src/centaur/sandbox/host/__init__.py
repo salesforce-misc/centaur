@@ -21,7 +21,14 @@ from __future__ import annotations
 
 from centaur.sandbox.host.detect import TOOLCHAIN_PROVIDERS, Provider, detect_host, host_profile
 from centaur.sandbox.host.facts import HostFacts, parse_os_release, real_host_facts
-from centaur.sandbox.host.profile import Contribution, HostProfile, JdkLookup, Userland, merge
+from centaur.sandbox.host.profile import (
+    Contribution,
+    HostProfile,
+    JdkLookup,
+    ProcessReaper,
+    Userland,
+    merge,
+)
 
 __all__ = [
     "TOOLCHAIN_PROVIDERS",
@@ -29,6 +36,7 @@ __all__ = [
     "HostFacts",
     "HostProfile",
     "JdkLookup",
+    "ProcessReaper",
     "Provider",
     "Userland",
     "detect_host",

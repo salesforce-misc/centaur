@@ -25,21 +25,30 @@ cannot work (:data:`PUSH_URL_SENTINEL`). Two kinds of checkout live here:
   that share one session without touching cross-session parallelism. See the work-session guardrails
   in AGENTS.md.
 
-**A session ``.git`` is untrusted input to the parent.** A child turn can write it (config, hooks,
-alternates, reflogs), and anything planted there would otherwise run unsandboxed with the operator's
-credentials the next time the parent runs git. So before every parent-side git call on a session,
-:func:`scrub_session_git` rewrites ``.git/config`` from a fixed template, empties the hooks, and
-neutralizes symlinked reflog (``.git/logs``) and disposable top-level metadata so a parent commit
-cannot be made to append through a planted symlink to a host file; every such call goes through
-:func:`_session_git` (hooks + fsmonitor off, config-injecting env vars removed). A reused session
-must also be on its deterministic task branch: a child-switched branch is rejected, never
-adopted, so land cannot be steered to push to another branch. Host global/system config is left
-intact, so commits stay authored and signed as the host unless the task's identity profile sets
-an author or signing key (:class:`Identity`).
+**A work session's git dir is parent-owned.** It lives at ``<state>/gitdirs/<repo>/<task_id>``
+(:func:`session_git_dir`), outside every sandbox write grant; implement and verify turns get it
+read-only, plus a private copy of the index in their scratch dir (``GIT_INDEX_FILE``), so a turn
+can inspect history and roll files back but cannot commit, stash, reset or change branches. The
+worktree's ``.git`` is only a gitfile for the child's convenience: the child can rewrite or replace
+it, so the parent never reads it. Every parent git call on a session goes through
+:func:`_session_repo_git` (explicit ``--git-dir``/``--work-tree``, ``submodule.recurse=false``, on
+top of :func:`_session_git`'s hooks + fsmonitor off and config-injecting env vars removed), and
+whether a checkout is a session is decided from the parent-owned git dir alone (an older checkout
+with an in-tree ``.git`` is refused). Host global/system config is left intact, so commits stay
+authored and signed as the host unless the task's identity profile sets an author or signing key
+(:class:`Identity`).
+
+**Nested repos never run anything in the parent.** The worktree content stays child-controlled,
+and a nested repo's config (``filter.<x>.clean``) would run when git descends into it. So status
+passes ``--ignore-submodules=all``, :func:`commit_all` stages with a pathspec exclude for every
+gitlink in the parent's own index and HEAD tree, and a gitlink the HEAD tree lacks is unstaged and
+refused before commit. Only parent-owned state decides any of this, so no child process racing the
+parent (one that outlived its turn) can change it.
 
 **The land handoff** (:func:`push_session_branch`) goes session → mirror → origin: the session
-branch is fetched into a private ``refs/centaur/sessions/<branch>`` ref of the mirror, pushed from
-the parent-owned mirror to ``origin/<branch>``, and the private ref is deleted. PRs are opened from
+branch is fetched from the parent-owned git dir into a private ``refs/centaur/sessions/<branch>``
+ref of the mirror, pushed from the parent-owned mirror to ``origin/<branch>``, and the private ref
+is deleted. PRs are opened from
 the mirror with an explicit ``--head`` (:func:`open_pull_request`) — against a fork's parent with a
 cross-fork ``<owner>:<branch>`` head when :func:`resolve_pr_target` infers (or the manifest's
 ``pr_base_repo`` override names) one, else within ``origin``.
@@ -73,7 +82,7 @@ import subprocess
 import uuid
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from centaur import state
@@ -101,6 +110,8 @@ class Worktree:
     object store and never shares one with it. ``branch`` is the checked-out branch, or ``""`` for
     a detached grounding checkout. ``head_sha`` is the commit the checkout was created at — recorded
     in the plan so an implementation agent can reason over drift between it and a later HEAD.
+    ``git_dir`` is a work session's parent-owned git dir (:func:`session_git_dir`), or ``None`` for
+    a grounding clone (whose ``.git`` sits in the checkout).
     """
 
     repo: str
@@ -108,6 +119,7 @@ class Worktree:
     path: Path
     branch: str
     head_sha: str = ""
+    git_dir: Path | None = None
 
 
 def repo_name(remote: str) -> str:
@@ -423,6 +435,7 @@ def _git(
     cwd: Path | None = None,
     env: dict[str, str] | None = None,
     timeout: float | None = None,
+    input: str | None = None,
 ) -> str:
     try:
         completed = subprocess.run(
@@ -433,6 +446,7 @@ def _git(
             check=True,
             env=env,
             timeout=timeout,
+            input=input,
         )
     except FileNotFoundError as exc:  # pragma: no cover - git is a hard prerequisite
         raise GitError("git executable not found on PATH") from exc
@@ -446,7 +460,7 @@ def _git(
     return completed.stdout.strip()
 
 
-# A push URL that cannot work: set on every checkout's ``origin`` (re-asserted by the scrub) so a
+# A push URL that cannot work: set on every checkout's ``origin`` (by the config template) so a
 # stray ``git push`` inside a checkout fails loudly. A guard against mistakes, not the security
 # boundary — the child has no mirror access, credentials, or GitHub egress anyway.
 PUSH_URL_SENTINEL = "no-push://centaur-land-is-the-sole-pusher"
@@ -522,15 +536,16 @@ def _remote_git(*args: str, cwd: Path | None = None, identity: Identity | None =
         raise GitError(identity.redact(str(exc))) from None
 
 
-def _session_git(*args: str, cwd: Path | None = None) -> str:
+def _session_git(*args: str, cwd: Path | None = None, input: str | None = None) -> str:
     """Run git against a session repo (or with one as a fetch source), hardened.
 
     Hooks and fsmonitor are forced off and config-injecting env vars are removed, so nothing a child
-    planted in a session ``.git`` executes in the unsandboxed parent. Host global/system config is
+    planted in a checkout executes in the unsandboxed parent. Work-session calls go through
+    :func:`_session_repo_git`, which adds the parent-owned git dir. Host global/system config is
     untouched (author, ``commit.gpgsign``, ``user.signingkey`` stay the operator's unless a caller
     passes an identity profile's ``-c user.*`` flags, as :func:`commit_all` does).
     """
-    return _git(*_SESSION_GIT_FLAGS, *args, cwd=cwd, env=_scrubbed_git_env())
+    return _git(*_SESSION_GIT_FLAGS, *args, cwd=cwd, env=_scrubbed_git_env(), input=input)
 
 
 def _config_quote(value: str) -> str:
@@ -538,14 +553,13 @@ def _config_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
-def _write_session_config(path: Path, *, mirror: Path, branch: str) -> None:
-    """Replace ``<path>/.git/config`` with the fixed template (unlinking any file or symlink first).
+def _write_session_config(config: Path, *, mirror: Path, branch: str) -> None:
+    """Replace the git config file ``config`` with the fixed template (unlinking it first).
 
     The template carries only what a checkout needs: core format settings, ``origin`` = the mirror
-    with the push-URL sentinel, and (for a branch checkout) its upstream. Anything a child added —
-    ``core.fsmonitor``, ``core.hooksPath``, ``include.path``, filters, ``gpg.program`` — is dropped.
+    with the push-URL sentinel, and (for a branch checkout) its upstream. Anything else a clone
+    wrote (``core.worktree`` for a separate git dir, for one) is dropped.
     """
-    config = path / ".git" / "config"
     lines = [
         "[core]",
         "\trepositoryformatversion = 0",
@@ -568,71 +582,32 @@ def _write_session_config(path: Path, *, mirror: Path, branch: str) -> None:
     config.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _contains_symlink(root: Path) -> bool:
-    """True if ``root`` is a symlink or contains one at any depth (descending only real dirs)."""
-    if root.is_symlink():
-        return True
-    if root.is_dir():
-        return any(_contains_symlink(child) for child in root.iterdir())
-    return False
+def _repo_flags(git_dir: Path, path: Path) -> tuple[str, ...]:
+    """Explicit repository flags: git never discovers the repo from ``<path>/.git``."""
+    return (f"--git-dir={git_dir}", f"--work-tree={path}", "-c", "submodule.recurse=false")
 
 
-def scrub_session_git(worktree: Worktree) -> None:
-    """Make a (child-writable) checkout's ``.git`` safe for the parent to run git in.
+def _session_repo_git(worktree: Worktree, *args: str, input: str | None = None) -> str:
+    """Run hardened git (:func:`_session_git`) on a work session's PARENT-OWNED git dir.
 
-    Refuses (:class:`GitError`) unless ``.git`` is a real directory (not a symlink or a gitfile)
-    with no ``commondir``. Then drops ``objects/info/alternates``, replaces ``.git/hooks`` with an
-    empty directory, neutralizes symlinked reflog (``.git/logs``) metadata and disposable top-level
-    metadata files (``COMMIT_EDITMSG``, ``MERGE_MSG``, ``ORIG_HEAD``), and rewrites ``.git/config``
-    from the fixed template (including the push-URL sentinel). The reflog and those metadata files
-    carry no committed state (git recreates them), so a child cannot plant a symlink there to make a
-    parent commit/land append through it to a host file. Symlinks are unlinked, never written
-    through. Child edits to repo-local config are discarded by design. Called before every
-    parent-side git helper on a session.
+    Passes ``--git-dir``/``--work-tree`` explicitly and turns submodule recursion off, so the
+    worktree's ``.git`` (child-writable: a gitfile the child can rewrite or replace) is never read.
+    Raises :class:`GitError` for a checkout without a parent-owned git dir (a grounding clone).
     """
-    git_dir = worktree.path / ".git"
-    if git_dir.is_symlink() or not git_dir.is_dir():
-        raise GitError(f"{worktree.path} is not an isolated centaur checkout (.git is not a dir)")
-    if os.path.lexists(git_dir / "commondir"):
-        raise GitError(f"{worktree.path} is not an isolated centaur checkout (.git/commondir)")
-    objects = git_dir / "objects"
-    if objects.is_symlink() or not objects.is_dir():
-        raise GitError(f"{worktree.path} has no object store of its own (.git/objects)")
-    info = objects / "info"
-    if info.is_symlink():
-        info.unlink()
-    alternates = info / "alternates"
-    if os.path.lexists(alternates):
-        alternates.unlink()
-    hooks = git_dir / "hooks"
-    if hooks.is_symlink() or hooks.is_file():
-        hooks.unlink()
-    elif hooks.is_dir():
-        shutil.rmtree(hooks)
-    hooks.mkdir()
-    # The config template sets ``logallrefupdates = true``, so a parent commit writes reflogs. A
-    # child could replace ``.git/logs/HEAD`` (or ``.git/logs``, or an ancestor dir within it) with a
-    # symlink; git's append-mode reflog write follows it, writing outside the sandbox with the
-    # operator's credentials. Reflogs are disposable (never pushed, no committed state), so if any
-    # symlink exists anywhere in the tree, drop the whole thing; git recreates it on the next ref
-    # update. An untampered reflog is left intact.
-    logs = git_dir / "logs"
-    if os.path.lexists(logs) and _contains_symlink(logs):
-        if logs.is_symlink() or logs.is_file():
-            logs.unlink()
-        else:
-            shutil.rmtree(logs)
-    # Defense-in-depth against the same "git writes a file that follows a symlink" class: unlink a
-    # disposable top-level metadata file if it is a symlink (git recreates it, no committed state).
-    for name in ("COMMIT_EDITMSG", "MERGE_MSG", "ORIG_HEAD"):
-        path = git_dir / name
-        if path.is_symlink():
-            path.unlink()
-    _write_session_config(worktree.path, mirror=worktree.mirror, branch=worktree.branch)
+    if worktree.git_dir is None:
+        raise GitError(f"{worktree.path} is not a work session (no parent-owned git dir)")
+    flags = _repo_flags(worktree.git_dir, worktree.path)
+    return _session_git(*flags, *args, cwd=worktree.path, input=input)
 
 
 def _clone_from_mirror(
-    mirror: Path, path: Path, *, source_ref: str, branch: str, shallow: bool = False
+    mirror: Path,
+    path: Path,
+    *,
+    source_ref: str,
+    branch: str,
+    shallow: bool = False,
+    git_dir: Path | None = None,
 ) -> str:
     """Clone ``mirror`` into ``path`` with its own object store; check out ``origin/<source_ref>``.
 
@@ -641,19 +616,24 @@ def _clone_from_mirror(
     clone maps the mirror's *local* heads, so the mirror's freshly fetched remote-tracking ref is
     fetched over explicitly. ``branch`` names the branch to create, or ``""`` for a detached
     checkout. ``shallow`` makes a depth-1 clone (over ``file://``, since git ignores ``--depth`` on
-    a plain local path) — for read-only reference checkouts. Returns the checked-out HEAD sha.
+    a plain local path) — for read-only reference checkouts. With ``git_dir`` (a work session) the
+    repository lives there (``--separate-git-dir``; ``<path>/.git`` is only a gitfile) and every
+    later call names it explicitly. Returns the checked-out HEAD sha.
     """
     depth = ["--depth", "1"] if shallow else []
     source = mirror.resolve().as_uri() if shallow else str(mirror)
-    _session_git("clone", "--no-hardlinks", "--no-checkout", *depth, source, str(path))
+    separate = [f"--separate-git-dir={git_dir}"] if git_dir is not None else []
+    _session_git("clone", "--no-hardlinks", "--no-checkout", *separate, *depth, source, str(path))
+    repo = _repo_flags(git_dir, path) if git_dir is not None else ()
     tracking = f"refs/remotes/origin/{source_ref}"
-    _session_git("fetch", "--no-tags", *depth, "origin", f"+{tracking}:{tracking}", cwd=path)
+    _session_git(*repo, "fetch", "--no-tags", *depth, "origin", f"+{tracking}:{tracking}", cwd=path)
     if branch:
-        _session_git("checkout", "-q", "-B", branch, f"origin/{source_ref}", cwd=path)
+        _session_git(*repo, "checkout", "-q", "-B", branch, f"origin/{source_ref}", cwd=path)
     else:
-        _session_git("checkout", "-q", "--detach", f"origin/{source_ref}", cwd=path)
-    _write_session_config(path, mirror=mirror, branch=branch)
-    return _session_git("rev-parse", "HEAD", cwd=path).strip()
+        _session_git(*repo, "checkout", "-q", "--detach", f"origin/{source_ref}", cwd=path)
+    config = (git_dir if git_dir is not None else path / ".git") / "config"
+    _write_session_config(config, mirror=mirror, branch=branch)
+    return _session_git(*repo, "rev-parse", "HEAD", cwd=path).strip()
 
 
 class _GhFailed(GitError):
@@ -1119,12 +1099,18 @@ def session_worktree_path(worktrees_dir: Path, repo_key: str, task_id: str) -> P
     return worktrees_dir / repo_key / task_id
 
 
+def session_git_dir(gitdirs_dir: Path, repo_key: str, task_id: str) -> Path:
+    """The session's parent-owned git dir, outside every sandbox write grant."""
+    return gitdirs_dir / repo_key / task_id
+
+
 def open_work_session(
     remote: str,
     task_id: str,
     *,
     repos_dir: Path,
     worktrees_dir: Path,
+    gitdirs_dir: Path,
     locks_dir: Path,
     state_db: Path,
     base: str | None = None,
@@ -1137,17 +1123,21 @@ def open_work_session(
 
     Resolution (see the work-session guardrails in AGENTS.md):
 
-    * **Reuse** — if the stable checkout already exists, use it AS-IS (committed + dirty state). Its
-      ``.git`` is scrubbed first (:func:`scrub_session_git`); a ``.git`` that is not a directory
-      is refused with :class:`GitError`. The reused checkout must be on its deterministic task
-      branch: a child-switched branch (or a detached HEAD) is rejected with :class:`GitError`,
-      never adopted (land pushes ``refs/heads/<branch>`` with the operator's credentials). This is
-      the end-to-end-local carrier.
+    * **Reuse** — if the stable checkout and its parent-owned git dir (:func:`session_git_dir`)
+      both exist, use them AS-IS (committed + dirty state). The layout is decided from the git dir
+      alone: whatever the worktree's ``.git`` is now (a gitfile, a child-made directory, nothing)
+      is ignored, and HEAD is read from the parent-owned git dir. This is the end-to-end-local
+      carrier.
+    * **Old layout** — a checkout without a parent-owned git dir (an in-tree ``.git`` directory or
+      a leftover gitfile) is refused with :class:`GitError` telling the operator to remove it; it
+      is reconstructed from ``origin/<branch>`` on the next run. There is no conversion.
     * **Reconstruct** — if absent but ``origin/<branch>`` exists remotely, fetch it into the mirror
       and clone that branch: a handoff/resume reaches the same COMMITTED tree ``land`` pushed.
     * **Create** — otherwise clone a fresh branch named for the task off ``origin/<base>``.
 
-    Created and reconstructed checkouts are isolated clones (:func:`_clone_from_mirror`).
+    Created and reconstructed checkouts are isolated clones (:func:`_clone_from_mirror`) whose git
+    dir lives under ``gitdirs_dir``; a stale git dir with no worktree (an interrupted clone) is
+    removed first.
 
     The ``state.db`` manifest row is the authoritative identity binding. It is upserted here: the
     ``task_id -> repo`` binding plus ``target_branch`` (pinned at creation) and ``base_sha`` (the
@@ -1165,29 +1155,13 @@ def open_work_session(
         # and its lock must not get a checkout recreated.
         raise state.TaskAbandonedError(task_id)
 
-    if os.path.lexists(path):
-        # Reuse the existing local checkout as-is. Scrub its (child-writable) .git first, then
-        # recover its branch/head from git.
+    git_dir = session_git_dir(gitdirs_dir, name, task_id)
+    if os.path.lexists(path) and git_dir.is_dir():
+        # Reuse the existing local checkout as-is; the parent-owned git dir carries HEAD.
         mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, identity=identity)
-        probe = Worktree(repo=name, mirror=mirror, path=path, branch="")
-        scrub_session_git(probe)
-        current_branch = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=path).strip()
-        # Reject a child-switched branch rather than adopting it. A child can `git checkout -B main`
-        # inside the session; if we trusted HEAD, land would push refs/heads/main to origin/main
-        # with the operator's credentials, bypassing the task branch and its PR. The session
-        # must stay on its deterministic task branch.
-        if current_branch != branch:
-            on = "a detached HEAD" if current_branch == "HEAD" else f"{current_branch!r}"
-            raise GitError(
-                f"{path} is on {on}, not its task branch {branch!r}; a child must not switch "
-                f"the session branch (land pushes refs/heads/{branch} to origin/{branch} with the "
-                f"operator's credentials). Remove {path} to reset the session; committed work on "
-                f"origin/{branch} is unaffected."
-            )
-        # Re-template with the trusted task branch so the config carries its upstream.
-        _write_session_config(path, mirror=mirror, branch=branch)
-        head_sha = _session_git("rev-parse", "HEAD", cwd=path).strip()
-        worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, head_sha=head_sha)
+        worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, git_dir=git_dir)
+        head_sha = _session_repo_git(worktree, "rev-parse", "HEAD").strip()
+        worktree = replace(worktree, head_sha=head_sha)
         # base_sha is the FIXED pin: keep an existing one, set it to this head only when the
         # manifest row never had one (e.g. created by manifest_create, which does no git).
         base_sha = existing.base_sha if existing is not None and existing.base_sha else head_sha
@@ -1196,6 +1170,11 @@ def open_work_session(
             state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
         )
         return WorkSession(worktree=worktree, manifest=manifest, reused=True, identity=identity)
+    if os.path.lexists(path):
+        raise GitError(
+            f"{path} predates the parent-owned git dir layout; remove the local checkout and rerun "
+            f"(it is reconstructed from origin/{branch})"
+        )
 
     # No local checkout: reconstruct from the remote branch if it exists, else create fresh.
     mirror = sync_mirror(
@@ -1209,13 +1188,20 @@ def open_work_session(
     )
     with _repo_lock(locks_dir, name):
         path.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(git_dir):
+            shutil.rmtree(git_dir)  # left by an interrupted clone; it has no worktree
+        git_dir.parent.mkdir(parents=True, exist_ok=True)
         if reconstruct:
             _fetch_branch(mirror, branch, identity=identity)
             source_ref = branch
         else:
             source_ref = target_branch
-        head_sha = _clone_from_mirror(mirror, path, source_ref=source_ref, branch=branch)
-    worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, head_sha=head_sha)
+        head_sha = _clone_from_mirror(
+            mirror, path, source_ref=source_ref, branch=branch, git_dir=git_dir
+        )
+    worktree = Worktree(
+        repo=name, mirror=mirror, path=path, branch=branch, head_sha=head_sha, git_dir=git_dir
+    )
     base_sha = existing.base_sha if existing is not None and existing.base_sha else head_sha
     manifest = _persist_manifest(
         state_db, task_id, remote, base_sha=base_sha, target_branch=target_branch
@@ -1251,25 +1237,87 @@ def _persist_manifest(
 
 
 def remove_work_session(session: WorkSession) -> None:
-    """Remove the session's LOCAL checkout (best-effort), leaving the mirror and manifest intact.
+    """Remove the session's LOCAL checkout and git dir (best-effort), keeping mirror and manifest.
 
-    Called by ``land`` on success (or an explicit discard). Only the local working directory is
-    dropped: any commits ``land`` pushed to ``origin/<branch>`` are untouched, so a later
-    reconstruction yields the same committed tree. The durable ``state.db`` manifest row SURVIVES —
-    it is the canonical identity + ``base_sha`` pin, and the work-state projection reads it to
-    report a landed task. Like :func:`remove_worktree`, errors are eaten.
+    Called by ``land`` on success (or an explicit discard). Only the local working directory and
+    its parent-owned git dir are dropped: any commits ``land`` pushed to ``origin/<branch>`` are
+    untouched, so a later reconstruction yields the same committed tree. The durable ``state.db``
+    manifest row SURVIVES — it is the canonical identity + ``base_sha`` pin, and the work-state
+    projection reads it to report a landed task. Like :func:`remove_worktree`, errors are eaten.
     """
     remove_worktree(session.worktree)
+    if session.worktree.git_dir is not None:
+        shutil.rmtree(session.worktree.git_dir, ignore_errors=True)
+
+
+def copy_session_index(worktree: Worktree, scratch: Path) -> Path:
+    """Copy the session's index into ``scratch`` for one turn; return the copy's path.
+
+    The turn gets it as ``GIT_INDEX_FILE``, so ``git restore`` and ``git checkout -- <path>`` work
+    while the parent-owned git dir (refs, objects, the real index) stays read-only to it. The copy
+    is discarded with the scratch dir; the parent's index stays authoritative.
+    """
+    if worktree.git_dir is None:
+        raise GitError(f"{worktree.path} is not a work session (no parent-owned git dir)")
+    copy = scratch / "git-index"
+    shutil.copyfile(worktree.git_dir / "index", copy)
+    return copy
 
 
 def worktree_has_changes(worktree: Worktree) -> bool:
     """Whether the session has any uncommitted change (staged, unstaged, or untracked).
 
-    The session ``.git`` is untrusted (a child turn could write it), so it is scrubbed first and
-    git runs hardened (:func:`_session_git`).
+    Runs on the parent-owned git dir (:func:`_session_repo_git`) and never descends into a nested
+    repo or submodule (``--ignore-submodules=all``), so no child-planted filter runs.
     """
-    scrub_session_git(worktree)
-    return bool(_session_git("status", "--porcelain", cwd=worktree.path).strip())
+    status = _session_repo_git(worktree, "status", "--porcelain", "--ignore-submodules=all")
+    return bool(status.strip())
+
+
+_GITLINK_MODE = "160000"
+
+
+def _index_gitlinks(worktree: Worktree) -> set[str]:
+    """The gitlink paths in the parent-owned index."""
+    listing = _session_repo_git(worktree, "ls-files", "-s", "-z")
+    # Each entry: "<mode> <sha> <stage>\t<path>".
+    return {
+        entry.split("\t", 1)[1]
+        for entry in listing.split("\0")
+        if entry.startswith(f"{_GITLINK_MODE} ")
+    }
+
+
+def _head_gitlinks(worktree: Worktree) -> set[str]:
+    """The gitlink paths in the session's HEAD tree."""
+    listing = _session_repo_git(worktree, "ls-tree", "-r", "-z", "HEAD")
+    # Each entry: "<mode> <type> <sha>\t<path>".
+    return {
+        entry.split("\t", 1)[1]
+        for entry in listing.split("\0")
+        if entry.startswith(f"{_GITLINK_MODE} ")
+    }
+
+
+def _nested_git_entries(root: Path, *, skip: set[str]) -> list[str]:
+    """Relative paths of directories below ``root`` holding a ``.git`` (dir, file or symlink).
+
+    Never follows symlinks and never enters a ``skip`` path (a gitlink the parent already knows).
+    An early, readable refusal only: a nested repo planted after this walk is caught from the
+    parent's own index in :func:`commit_all`.
+    """
+    found: list[str] = []
+    for current, dirs, files in os.walk(root, followlinks=False):
+        rel = Path(current).relative_to(root).as_posix()
+        if rel == ".":
+            dirs[:] = [d for d in dirs if d != ".git" and d not in skip]
+            continue
+        if ".git" in dirs or ".git" in files:
+            found.append(rel)
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if f"{rel}/{d}" not in skip]
+    return sorted(found)
 
 
 def commit_all(
@@ -1285,16 +1333,33 @@ def commit_all(
     the host's. Centaur is an extension of the local operator and deliberately takes no commit
     attribution. No ``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``, or signing override is ever passed.
 
-    The session ``.git`` is untrusted: it is scrubbed first and git runs hardened (hooks and
-    fsmonitor off, config-injecting env removed), so only the repo-local layer — the one a child
-    can write — is distrusted; host global/system config is honoured.
+    Git runs on the parent-owned git dir, hardened (:func:`_session_repo_git`). Nested repos never
+    run anything: every gitlink path in the parent's index and HEAD tree is excluded from staging
+    (a real submodule's gitlink stays as the base has it), and a gitlink the HEAD tree does not
+    have (a nested repo ``add`` picked up) is unstaged and refused with :class:`GitError`. A nested
+    ``.git`` found by a filesystem walk is refused before staging, for a readable error.
     """
-    scrub_session_git(worktree)
-    _session_git("add", "-A", cwd=worktree.path)
+    known = _index_gitlinks(worktree) | _head_gitlinks(worktree)
+    nested = _nested_git_entries(worktree.path, skip=known)
+    if nested:
+        raise GitError(
+            f"{worktree.path} holds nested git repositories ({', '.join(nested)}); remove them "
+            f"or add them to .gitignore"
+        )
+    excludes = [f":(exclude,literal){path}" for path in sorted(known)]
+    _session_repo_git(worktree, "add", "-A", "--", ".", *excludes)
+    added = _index_gitlinks(worktree) - _head_gitlinks(worktree)
+    if added:
+        unstage = "".join(f"0 {'0' * 40}\t{path}\n" for path in sorted(added))
+        _session_repo_git(worktree, "update-index", "--index-info", input=unstage)
+        raise GitError(
+            f"{worktree.path} holds nested git repositories ({', '.join(sorted(added))}); "
+            f"they were not committed"
+        )
     args = [*(identity.commit_flags() if identity is not None else ()), "commit", "-m", message]
     if body:
         args += ["-m", body]
-    _session_git(*args, cwd=worktree.path)
+    _session_repo_git(worktree, *args)
 
 
 def commit_all_if_changed(
@@ -1304,7 +1369,7 @@ def commit_all_if_changed(
 
     ``git commit`` fails on an empty index, so a stage that produced no change (a no-op re-run, or a
     change already committed) must not be committed. Used by ``implement`` finalize (with the run's
-    summary as ``body``) and ``land`` (title-only). Scrub-guarded like :func:`commit_all`.
+    summary as ``body``) and ``land`` (title-only). Hardened like :func:`commit_all`.
     """
     if not worktree_has_changes(worktree):
         return False
@@ -1313,43 +1378,8 @@ def commit_all_if_changed(
 
 
 def session_head_sha(worktree: Worktree) -> str:
-    """The session's current HEAD sha (scrubbed, hardened git)."""
-    scrub_session_git(worktree)
-    return _session_git("rev-parse", "HEAD", cwd=worktree.path).strip()
-
-
-def undo_stray_commits(worktree: Worktree, expected_head: str) -> int:
-    """Undo commits a child turn made, keeping their content; return how many were undone.
-
-    The parent owns every commit: implement's finalize and land commit as the host operator, so the
-    author, committer and signature are the operator's. A sandboxed model can still run
-    ``git commit`` itself, and no prompt can rule that out, so the parent brackets each child turn:
-    it reads HEAD before the turn and calls this afterwards. When HEAD moved, the session branch is
-    soft-reset to ``expected_head``. The child's content stays in the index and working tree, and
-    the parent's next commit records it as the host. Returns ``0`` when HEAD did not move.
-
-    A session the child moved off its task branch (or detached) is left alone and reported as
-    ``0``: resetting would move some other ref, and :func:`push_session_branch` already refuses to
-    push such a session. A missing ``expected_head`` object raises :class:`GitError`.
-    """
-    scrub_session_git(worktree)
-    head = _session_git("rev-parse", "HEAD", cwd=worktree.path).strip()
-    if head == expected_head:
-        return 0
-    live = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree.path).strip()
-    if not worktree.branch or live != worktree.branch:
-        _log.warning(
-            "session %s is on %r, not its task branch %r; not undoing its commits",
-            worktree.path,
-            live,
-            worktree.branch,
-        )
-        return 0
-    count = int(
-        _session_git("rev-list", "--count", f"{expected_head}..HEAD", cwd=worktree.path).strip()
-    )
-    _session_git("reset", "--soft", expected_head, cwd=worktree.path)
-    return count
+    """The session's current HEAD sha, from the parent-owned git dir."""
+    return _session_repo_git(worktree, "rev-parse", "HEAD").strip()
 
 
 def push_session_branch(
@@ -1357,28 +1387,20 @@ def push_session_branch(
 ) -> None:
     """Push the session branch to ``origin/<branch>`` via the mirror — the ONLY push.
 
-    session → mirror → origin, all in the parent: the session is scrubbed, its branch is fetched
-    (hardened, since ``upload-pack`` runs against the session repo) into the mirror's private
-    ``refs/centaur/sessions/<branch>`` ref, that ref is pushed (non-force) from the parent-owned
-    mirror to ``origin/<branch>``, and the private ref is deleted (best-effort). The private
-    namespace never collides with the mirror's checked-out branch and is outside ``fetch --prune``.
-    Only ``workflows/land.py`` calls this, passing ``locks_dir`` so the mirror-side handoff runs
-    under the per-repo :func:`_repo_lock` (the private ref is per-branch, so it is safe without).
-
-    Defense-in-depth: the live checked-out branch must match ``worktree.branch`` (the deterministic
-    task branch). A child-switched HEAD is refused so it cannot push to another branch with the
-    operator's credentials. The mirror push runs with ``identity``'s ssh settings.
+    session → mirror → origin, all in the parent: the branch is fetched from the session's
+    parent-owned git dir (hardened) into the mirror's private ``refs/centaur/sessions/<branch>``
+    ref, that ref is pushed (non-force) from the parent-owned mirror to ``origin/<branch>``, and the
+    private ref is deleted (best-effort). The private namespace never collides with the mirror's
+    checked-out branch and is outside ``fetch --prune``. Only ``workflows/land.py`` calls this,
+    passing ``locks_dir`` so the mirror-side handoff runs under the per-repo :func:`_repo_lock`
+    (the private ref is per-branch, so it is safe without). The mirror push runs with
+    ``identity``'s ssh settings.
     """
-    scrub_session_git(worktree)
     branch = worktree.branch
     if not branch:
         raise GitError(f"{worktree.path} is detached; there is no session branch to push")
-    live = _session_git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree.path).strip()
-    if live != branch:
-        raise GitError(
-            f"{worktree.path} HEAD is on {live!r}, not the session branch {branch!r}; "
-            f"refusing to push with the operator's credentials."
-        )
+    if worktree.git_dir is None:
+        raise GitError(f"{worktree.path} is not a work session (no parent-owned git dir)")
     private = f"refs/centaur/sessions/{branch}"
     mirror = worktree.mirror
     lock = (
@@ -1390,9 +1412,16 @@ def push_session_branch(
             str(mirror),
             "fetch",
             "--no-tags",
-            str(worktree.path),
+            str(worktree.git_dir),
             f"+refs/heads/{branch}:{private}",
         )
+        # A push updates the mirror's remote-tracking ref for the branch; it is put back as it was,
+        # so the handoff leaves the mirror's refs unchanged (sync_mirror fetches what it needs).
+        tracking = f"refs/remotes/origin/{branch}"
+        try:
+            before = _git("rev-parse", "--verify", "-q", tracking, cwd=mirror)
+        except GitError:
+            before = ""
         try:
             _remote_git(
                 "push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror, identity=identity
@@ -1400,6 +1429,11 @@ def push_session_branch(
         finally:
             with contextlib.suppress(GitError):
                 _git("update-ref", "-d", private, cwd=mirror)
+            with contextlib.suppress(GitError):
+                if before:
+                    _git("update-ref", tracking, before, cwd=mirror)
+                else:
+                    _git("update-ref", "-d", tracking, cwd=mirror)
 
 
 def open_pull_request(

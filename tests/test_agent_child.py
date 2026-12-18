@@ -338,6 +338,25 @@ def test_run_child_main_returns_the_turn_code() -> None:
     assert _child().run_child_main(ok) == 0
 
 
+def test_run_child_main_records_the_entrypoint_pid_before_the_turn_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    pid_file = tmp_path / "turn.pid"
+    monkeypatch.setenv("CENTAUR_TURN_PID", str(pid_file))
+    seen: list[str] = []
+
+    async def turn() -> int:
+        seen.append(pid_file.read_text())
+        return 0
+
+    assert _child().run_child_main(turn) == 0
+    assert seen == [str(os.getpid())]
+    # Written atomically: no temp file is left beside it.
+    assert [p.name for p in tmp_path.iterdir()] == ["turn.pid"]
+
+
 def test_run_child_main_maps_an_exception_to_1_and_stderr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

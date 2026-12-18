@@ -466,8 +466,9 @@ async def centaur_manifest_abandon(
     Under the task's session lock (``@requires(SESSION_LOCK)``, INSIDE the toollog scope: fails
     with :class:`~centaur.workspace.SessionBusyError` while a run holds it), sets the manifest row's
     ``abandoned_at`` — a fatal state.db write, like the other manifest writes — then removes the
-    task's local checkout (best-effort). Afterwards create / update / plan / implement / verify /
-    land refuse the id (use a new task id); get, list and reflect still work. Already abandoned: a
+    task's local checkout and its git dir (best-effort). Afterwards create / update / plan /
+    implement / verify / land refuse the id (use a new task id); get, list and reflect still work.
+    Already abandoned: a
     no-op (the injected row says so, and a race to abandon under the lock is covered by
     :func:`centaur.state.abandon_manifest`, which never overwrites the first timestamp). The
     manifest row, the remote branch, any open PR and the mirror ref survive. A missing manifest is
@@ -480,6 +481,10 @@ async def centaur_manifest_abandon(
         row = state.abandon_manifest(settings.state_db, row.task_id)
         shutil.rmtree(
             workspace.session_worktree_path(settings.worktrees_dir, row.repo_key, row.task_id),
+            ignore_errors=True,
+        )
+        shutil.rmtree(
+            workspace.session_git_dir(settings.gitdirs_dir, row.repo_key, row.task_id),
             ignore_errors=True,
         )
     return {**_manifest_payload(row), "state": "abandoned"}

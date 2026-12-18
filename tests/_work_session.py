@@ -26,6 +26,7 @@ class FakeOpen:
     sessions: list[workspace.WorkSession] = field(default_factory=list)
     events: list[str] | None = None
     identities: list[workspace.Identity | None] = field(default_factory=list)
+    gitdirs: list[Path] = field(default_factory=list)
 
     def __call__(
         self,
@@ -34,6 +35,7 @@ class FakeOpen:
         *,
         repos_dir: Path,
         worktrees_dir: Path,
+        gitdirs_dir: Path,
         locks_dir: Path,
         state_db: Path,
         base: str | None = None,
@@ -43,6 +45,7 @@ class FakeOpen:
             self.events.append("open")
         self.calls.append({"remote": remote, "task_id": task_id, "base": base})
         self.identities.append(identity)
+        self.gitdirs.append(gitdirs_dir)
         path = self.root / workspace.repo_name(remote) / task_id
         path.mkdir(parents=True, exist_ok=True)
         session = workspace.WorkSession(

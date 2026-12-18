@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from centaur import manifest as projection
-from centaur import plans, state, toollog
+from centaur import plans, state, toollog, workspace
 from centaur.config import LLMConfig, ServerSettings, Settings
 from centaur.tools import manifest as manifest_tool
 
@@ -1051,6 +1051,22 @@ async def test_manifest_abandon_is_a_state_write_and_removes_the_checkout(
     row = state.get_manifest(settings.state_db, "task-1")
     assert row is not None and row.abandoned_at != "" and row.abandoned is True
     assert not checkout.exists()
+
+
+async def test_manifest_abandon_also_removes_the_parent_owned_git_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    monkeypatch.setattr(manifest_tool, "load_settings", lambda: settings)
+    await manifest_tool.centaur_manifest_create(task_id="task-1", target_repo=TARGET)
+    checkout = _checkout(settings)
+    git_dir = workspace.session_git_dir(settings.gitdirs_dir, REPO_KEY, "task-1")
+    git_dir.mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/task-1\n")
+
+    await manifest_tool.centaur_manifest_abandon(task_id="task-1")
+    assert not checkout.exists()
+    assert not git_dir.exists()
 
 
 async def test_manifest_abandon_write_failure_fails_the_tool(

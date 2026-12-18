@@ -45,6 +45,8 @@ tests/                  one test_<module>.py per module
 - **Parent and child.** Each agent turn runs in a nono sandbox (`sandbox/runner.py`). The child
   does no git, credential or database I/O. Data crosses only as scratch files named by
   `CENTAUR_TURN_*` env vars; to pass something new, add one rather than widening the sandbox.
+  The child's `.git` in a work session is untrusted and never read by the parent; the child gets
+  the parent-owned git dir read-only plus a private index copy (`GIT_INDEX_FILE` in scratch).
 - **Host support.** Every OS- or package-manager-specific fact lives in `sandbox/host/`: one OS
   provider and any number of toolchain providers merge into a `HostProfile` the runner and build
   env read. No OS or package-manager conditionals anywhere else. Providers grant the narrowest real
@@ -69,10 +71,12 @@ tests/                  one test_<module>.py per module
   is computed from the toollog (`manifest.project_for_task`); never store a stage.
 - **Git.** Only `land` pushes. `base_sha` is never advanced: no rebase or merge. The parent makes
   every commit as the host operator, with no author override unless an identity profile sets
-  `user_name`, `user_email` or `signing_key`, and stray child commits are undone
-  (`workspace.undo_stray_commits`). A session
-  `.git` is untrusted: parent git calls on a session go through `workspace._session_git`, after
-  `scrub_session_git`. Never give the child the operator's gitconfig or gpg-agent.
+  `user_name`, `user_email` or `signing_key`. A work session's git dir is parent-owned
+  (`<state>/gitdirs/<repo_key>/<task_id>`, read-only to turns), and every parent git call on a
+  session goes through `workspace._session_repo_git` (explicit `--git-dir`/`--work-tree`); the
+  worktree's `.git` is never read. Parent status ignores submodules and staging excludes every
+  gitlink from the parent's own index and HEAD. Never give the child the operator's gitconfig or
+  gpg-agent.
 - **Plans** are typed `state.db` rows. The markdown is a view: never written to a file, never
   parsed back. Human review happens between tool calls, not inside one.
 - **Telemetry.** Record metrics from the typed `pydantic-ai` run object where they are produced;

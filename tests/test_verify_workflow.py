@@ -149,6 +149,7 @@ def _open_session(settings: Settings, inputs: VerifyInputs) -> workspace.WorkSes
         inputs.task_id,
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -191,6 +192,7 @@ async def test_verify_runs_and_persists_the_verdict(tmp_path: Path) -> None:
         "task-5",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -472,6 +474,34 @@ class RecordingRunner(FakeRunner):
         return super().run(turn, payload, scratch=scratch)
 
 
+async def test_verify_turn_reads_the_session_git_dir_through_a_private_index(
+    tmp_path: Path,
+) -> None:
+    remote = _init_origin(tmp_path / "origin")
+    settings = _settings(tmp_path)
+    inputs = VerifyInputs(target_repo=remote, task_id="task-5")
+    git_dir = workspace.session_git_dir(settings.gitdirs_dir, workspace.repo_name(remote), "task-5")
+    seen: list[bytes] = []
+
+    class IndexRunner(RecordingRunner):
+        def run(self, turn: Any, payload: dict[str, Any], *, scratch: Path) -> AgentTurnResult:
+            assert turn.git_index_file is not None
+            seen.append(Path(turn.git_index_file).read_bytes())
+            return super().run(turn, payload, scratch=scratch)
+
+    runner = IndexRunner(verdict="pass")
+    result = await _run(settings, inputs, runner)
+    assert result.status == "ok"
+
+    (turn,) = runner.turns
+    assert git_dir in [Path(r) for r in turn.read_roots]
+    for writable in (*turn.write_roots, turn.deps_root):
+        if writable is not None:
+            assert not git_dir.is_relative_to(Path(writable))
+    assert Path(turn.git_index_file).parent == runner.scratches[0]
+    assert seen == [(git_dir / "index").read_bytes()]
+
+
 _POM_RELEASE_21 = """<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -531,6 +561,7 @@ async def test_verify_turn_carries_deps_root_and_java_home_from_the_pom(
         "task-5",
         repos_dir=settings.repos_dir,
         worktrees_dir=settings.worktrees_dir,
+        gitdirs_dir=settings.gitdirs_dir,
         locks_dir=settings.state_dir / "locks",
         state_db=settings.state_db,
     )
@@ -782,38 +813,3 @@ async def test_verify_payload_carries_the_model_retry_policy(tmp_path: Path) -> 
     runner = FakeRunner(verdict="pass")
     await _run(settings, VerifyInputs(target_repo=remote, task_id="task-6"), runner)
     _assert_retry_budget(runner.payloads[0], settings.resolved_model_config("verify.verifier"))
-
-
-class CommittingRunner(FakeRunner):
-    """A verify child that edits a file and runs ``git commit`` itself (verify must not commit)."""
-
-    def run(self, turn: Any, payload: dict[str, Any], *, scratch: Path) -> AgentTurnResult:
-        repo = turn.target_worktree
-        (repo / "notes.txt").write_text("verify scribble\n")
-        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
-        subprocess.run(
-            ["git", "-c", "user.name=centaur-sandbox", "-c", "user.email=sandbox@centaur.invalid"]
-            + ["-c", "commit.gpgsign=false", "commit", "-qm", "verify: committed"],
-            cwd=repo,
-            check=True,
-            capture_output=True,
-        )
-        return super().run(turn, payload, scratch=scratch)
-
-
-async def test_verify_undoes_a_commit_its_model_made(tmp_path: Path) -> None:
-    # verify never commits; a commit its model makes anyway is undone after the turn (content kept),
-    # so it can never be landed under the sandbox identity.
-    remote = _init_origin(tmp_path / "origin")
-    settings = _settings(tmp_path)
-    inputs = VerifyInputs(target_repo=remote, task_id="task-5")
-    session = _open_session(settings, inputs)
-    head_before = workspace.session_head_sha(session.worktree)
-    deps = VerifyDeps(settings=settings, runner=cast("AgentTurnRunner | None", CommittingRunner()))
-
-    await run_verify(inputs, session, deps)
-
-    assert workspace.session_head_sha(session.worktree) == head_before
-    assert (session.worktree.path / "notes.txt").read_text() == "verify scribble\n"
-    rows = _turn_rows(settings)
-    assert [r["attributes"]["stray_commits"] for r in rows] == [1]
