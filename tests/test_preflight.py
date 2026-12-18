@@ -794,3 +794,67 @@ async def test_identities_check_fails_when_the_ssh_key_is_missing(tmp_path: Path
     assert result["status"] == "failed"
     assert "ssh_key missing" in result["detail"]
     assert str(missing) not in result["detail"]
+
+
+# --- build_credentials ----------------------------------------------------------------------------
+
+_NPM_TOKEN = "npm-PREFLIGHT-SECRET"
+_PIP_PASSWORD = "pip-PREFLIGHT-SECRET"
+
+
+@pytest.fixture
+def build_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for var in ("NPM_CONFIG_USERCONFIG", "PIP_CONFIG_FILE", "M2_HOME", "MAVEN_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    return home
+
+
+async def _build_credentials_check(settings: Settings) -> dict[str, str]:
+    checks = (await _preflight(settings))["checks"]
+    assert isinstance(checks, dict)
+    result = checks["build_credentials"]
+    assert isinstance(result, dict)
+    return result
+
+
+async def test_build_credentials_check_is_skipped_without_host_configs(
+    tmp_path: Path, build_home: Path
+) -> None:
+    result = await _build_credentials_check(_settings(tmp_path))
+    assert result["status"] == "skipped"
+
+
+async def test_build_credentials_check_lists_routes_and_dropped_hosts_without_values(
+    tmp_path: Path, build_home: Path
+) -> None:
+    (build_home / ".npmrc").write_text(
+        f"//reg.example/npm/group/:_authToken={_NPM_TOKEN}\n"
+        "//blocked.example/npm/:_authToken=blocked-PREFLIGHT-SECRET\n"
+    )
+    (build_home / ".config" / "pip").mkdir(parents=True)
+    (build_home / ".config" / "pip" / "pip.conf").write_text(
+        f"[global]\nindex-url = https://u:{_PIP_PASSWORD}@nx.example/repository/pypi-all/simple\n"
+    )
+    sandbox = SandboxConfig(
+        implement=SandboxProfileConfig(egress_allow=["reg.example", "nx.example"])
+    )
+    result = await _build_credentials_check(_settings(tmp_path, sandbox=sandbox))
+    assert result["status"] == "ready"
+    detail = result["detail"]
+    for fact in ("npm", "reg.example", "/npm/group", "bearer"):
+        assert fact in detail
+    for fact in ("pip", "nx.example", "/repository/pypi-all", "basic"):
+        assert fact in detail
+    # A host outside the implement allow-list is reported as dropped, still without its value.
+    assert "blocked.example" in detail
+    # The ecosystem gating markers are named.
+    for marker in ("package.json", "pyproject.toml", "pom.xml"):
+        assert marker in detail
+    for secret in (_NPM_TOKEN, _PIP_PASSWORD, "blocked-PREFLIGHT-SECRET"):
+        assert secret not in detail
+    report = await _preflight(_settings(tmp_path, sandbox=sandbox))
+    assert _NPM_TOKEN not in repr(report)
+    assert _PIP_PASSWORD not in repr(report)

@@ -829,7 +829,6 @@ def temp_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for var in ("NPM_CONFIG_USERCONFIG", "PIP_CONFIG_FILE", "GIT_CONFIG_GLOBAL"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(buildenv, "_java_home", lambda _release: None)
-    monkeypatch.setattr(buildenv, "ensure_jdk_truststore", lambda *_a, **_k: None)
     return home
 
 
@@ -861,19 +860,21 @@ async def test_turn_carries_persistent_deps_root_and_scratch_is_removed(
     result = await _run(settings, _state(remote), runner)
     assert result.status == "ok"
     assert runner.turns
+    repo_deps = settings.deps_dir / workspace.repo_name(remote)
     for turn in runner.turns:
-        assert turn.deps_root == settings.deps_dir
+        # The repo's own cache under __deps__, never __deps__ itself.
+        assert turn.deps_root == repo_deps
         # No host .m2/settings.xml and no pom -> nothing reused, and the turn still ran.
         assert turn.host_maven_settings is None
         assert turn.maven_build is False
         assert turn.java_home is None
-    # __deps__ persists across turns/runs; every per-turn scratch is gone.
-    assert settings.deps_dir.is_dir()
+    # The repo's cache persists across turns/runs; every per-turn scratch is gone.
+    assert repo_deps.is_dir()
     for scratch in runner.scratches:
         assert not scratch.exists()
-    # The prompt's sandbox protocol names the persistent dependency cache.
+    # The prompt's sandbox protocol names the repo's dependency cache.
     for payload in runner.payloads:
-        assert str(settings.deps_dir) in payload["sandbox_protocol"]
+        assert str(repo_deps) in payload["sandbox_protocol"]
 
 
 async def test_sandbox_protocol_names_the_configured_npm_registry(
@@ -941,7 +942,7 @@ async def test_implement_turnlog_records_deps_root(tmp_path: Path, temp_home: Pa
     for row in rows:
         sandbox = row["sandbox"]
         assert "sandbox" not in row["attributes"]
-        assert sandbox["deps_root"] == str(settings.deps_dir)
+        assert sandbox["deps_root"] == str(settings.deps_dir / workspace.repo_name(remote))
         assert sandbox["maven_settings"] is False
 
 
@@ -1456,3 +1457,60 @@ async def test_turns_without_a_stray_commit_record_none(tmp_path: Path) -> None:
     await _run(settings, _state(remote), FakeRunner(worktree=wt))
     for row in _turn_rows(settings):
         assert "stray_commits" not in row["attributes"]
+
+
+_NPM_SECRET = "npm-HOST-SECRET-7f3a"
+_PIP_SECRET = "pip-HOST-SECRET-91bc"
+_MVN_SECRET = "mvn-HOST-SECRET-4d2e"
+
+_HOST_SECRET_SETTINGS = f"""<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <servers>
+    <server><id>corp</id><username>deploy</username><password>{_MVN_SECRET}</password></server>
+  </servers>
+  <mirrors>
+    <mirror><id>corp</id><mirrorOf>*</mirrorOf>
+      <url>https://repo.example.com/repository/public</url></mirror>
+  </mirrors>
+</settings>
+"""
+
+
+async def test_no_host_build_credential_reaches_the_toollog_or_turnlog(
+    tmp_path: Path, temp_home: Path
+) -> None:
+    (temp_home / ".npmrc").write_text(f"//reg.example/npm/group/:_authToken={_NPM_SECRET}\n")
+    (temp_home / ".config" / "pip").mkdir(parents=True)
+    (temp_home / ".config" / "pip" / "pip.conf").write_text(
+        f"[global]\nindex-url = https://u:{_PIP_SECRET}@nx.example/repository/pypi/simple\n"
+    )
+    (temp_home / ".m2").mkdir()
+    (temp_home / ".m2" / "settings.xml").write_text(_HOST_SECRET_SETTINGS)
+    remote = _context_origin(
+        tmp_path / "origin",
+        {
+            "package.json": "{}\n",
+            "pyproject.toml": "[project]\nname = 'x'\n",
+            "pom.xml": _POM_RELEASE_17,
+        },
+    )
+    settings = _settings(tmp_path)
+    runner = RecordingRunner(worktree=_session_worktree(settings, remote))
+    result, _uuid = await _run_in_call(settings, _state(remote), runner)
+    assert result.status == "ok"
+    # The turns did run in all three ecosystems, so the host configs were in play.
+    assert {eco for eco, _path in runner.turns[0].host_configs} == {"npm", "pip"}
+    assert runner.turns[0].maven_build is True
+
+    from sqlalchemy import select
+
+    engine = toollog.open_db(settings.toollog_db)
+    with engine.connect() as conn:
+        rows = [
+            repr(dict(r))
+            for table in (toollog.toollog, toollog.turnlog, toollog.messagelog)
+            for r in conn.execute(select(table)).mappings()
+        ]
+    assert rows
+    for secret in (_NPM_SECRET, _PIP_SECRET, _MVN_SECRET):
+        assert not any(secret in row for row in rows), secret
+        assert not any(secret in repr(payload) for payload in runner.payloads), secret

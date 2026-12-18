@@ -54,8 +54,14 @@ tests/                  one test_<module>.py per module
   `ResolvedSandboxPolicy` drives the runner caps, the agent's sandbox prompt and the turnlog; keep
   them in sync. There is no Docker in the sandbox.
 - **Secrets.** The agent never handles a secret. Model keys are read only in the parent (env var
-  or `api_key_command`) and reach the child only as `CENTAUR_MODEL_KEY`. Never put a secret in the
-  payload, the toollog or a config file.
+  or `api_key_command`) and reach the child only as `CENTAUR_MODEL_KEY`. Host build credentials
+  (npm, pip, Maven) are read only in the parent and reach nono only as credential route files
+  (parent-only, 0600, outside every sandbox grant, deleted once the proxy has read them at
+  start); the proxy adds them to GET/HEAD requests on the registry path, so a turn can download
+  through them but never sees them, publish and deploy cannot authenticate, and a header-echoing
+  upstream would reflect them.
+  Staged build configs carry no credential. Identity profiles (git/gh) stay separate. Never put a
+  secret in the payload, the toollog or a config file.
 - **One task, one repo, one PR.** The `task_id` is the branch name, checkout directory and lock
   name. Split work that spans repos or PRs into several tasks.
 - **State.** `state.db` holds identity (manifest, requirements, plan, repo guide), `toollog.db` is

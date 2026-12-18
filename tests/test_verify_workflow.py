@@ -523,7 +523,6 @@ async def test_verify_turn_carries_deps_root_and_java_home_from_the_pom(
         return jdk if release == 21 else None
 
     monkeypatch.setattr(buildenv, "_java_home", _fake_java_home)
-    monkeypatch.setattr(buildenv, "ensure_jdk_truststore", lambda *_a, **_k: None)
 
     remote = _init_maven_origin(tmp_path / "origin")
     settings = _settings(tmp_path)
@@ -543,10 +542,10 @@ async def test_verify_turn_carries_deps_root_and_java_home_from_the_pom(
     await _run(settings, inputs, runner)
 
     turn = runner.turns[0]
-    assert turn.deps_root == settings.deps_dir
+    assert turn.deps_root == settings.deps_dir / session.manifest.repo_key
     assert turn.java_home == jdk
     assert 21 in asked
-    assert settings.deps_dir.is_dir()
+    assert turn.deps_root.is_dir()
     assert not runner.scratches[0].exists()
     protocol = runner.payloads[0]["sandbox_protocol"]
     assert str(settings.deps_dir) in protocol
@@ -555,7 +554,7 @@ async def test_verify_turn_carries_deps_root_and_java_home_from_the_pom(
     rows = _turn_rows(settings)
     sandbox = rows[0]["sandbox"]
     assert "sandbox" not in rows[0]["attributes"]
-    assert sandbox["deps_root"] == str(settings.deps_dir)
+    assert sandbox["deps_root"] == str(settings.deps_dir / session.manifest.repo_key)
     assert sandbox["java_home"] == str(jdk)
 
 

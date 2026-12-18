@@ -73,7 +73,7 @@ def flow(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, workspace.WorkSessi
         calls.append((inputs, session))
         return VerifyResultOut(status="ok", task_id=inputs.task_id, verdict="pass")
 
-    monkeypatch.setattr(verify_tool, "_implement_runner", lambda _s: _Runner())
+    monkeypatch.setattr(verify_tool, "_implement_runner", lambda *_a: _Runner())
     monkeypatch.setattr(verify_tool, "run_verify", fake_run_verify)
     return calls
 

@@ -1,24 +1,17 @@
 """Maven: the scratch ``settings.xml`` (host sections + nono proxies) and ``MAVEN_ARGS``.
 
-Credential posture (uniform with npm/pip): the host ``settings.xml`` is copied into per-turn scratch
-with each ``<server>``'s PLAINTEXT credentials kept exactly as written. The sandbox can read the
-copy; the egress allow-list is the containment, the same posture as the copied npm/pip configs.
-
-Only plaintext credentials are supported. A ``<server>`` whose ``password`` is Maven-encrypted
-(``{...}``) or uses ``${...}`` interpolation is staged with its credentials STRIPPED (fail-closed,
-with a warning): encrypted support would require staging ``~/.m2/settings-security.xml`` (the master
-key that decrypts every ``{...}`` the developer has) into the sandbox, a materially larger secret
-exposure than a single plaintext repo credential, and interpolation can't be resolved in the child
-(``inherit_env=False``, ``HOME=/var/empty``). Both are a small subset in practice; encrypted/`${}`
-Maven auth is a deliberate, documented gap for now. We do NOT pre-resolve a value into the XML:
-Maven trims ``<password>`` text and interpolates ``${...}`` on read, which would corrupt an exotic
-plaintext value, so plaintext is passed through untouched and left to Maven as-is.
+Credential posture (uniform with npm/pip): the staged ``settings.xml`` carries no host credential.
+The whole ``<servers>`` section is dropped (servers can also carry secret ``httpHeaders`` and keys,
+so dropping the section fails closed). Each plaintext ``<server>`` whose id matches a mirror or
+repository URL becomes a nono credential route in the parent instead
+(:func:`centaur.sandbox.buildenv.credentials.parse_maven_servers`); encrypted (``{...}``) and
+interpolated (``${...}``) passwords stay unsupported and are dropped with a warning. The host
+``settings-security.xml`` (master key) is never staged.
 """
 
 from __future__ import annotations
 
 import logging
-import re
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,6 +19,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from centaur.sandbox.buildenv._paths import _require_spacefree
+from centaur.sandbox.buildenv.credentials import _local_name
 from centaur.sandbox.buildenv.hostconfig import _write_private
 
 if TYPE_CHECKING:
@@ -44,37 +38,16 @@ def _namespace(tag: str) -> str:
     return tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
 
 
-def _local_name(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
-
-
 # Host settings.xml sections carried into the scratch copy, in Maven's canonical order (proxies sit
-# between mirrors and profiles). Dropped: <proxies> (nono's replace them), <localRepository>
-# (replaced by -Dmaven.repo.local) and <offline>. Plaintext server credentials are kept as written.
+# between mirrors and profiles). Dropped: <servers> (credentials become nono routes), <proxies>
+# (nono's replace them), <localRepository> (replaced by -Dmaven.repo.local) and <offline>.
 _MAVEN_REUSED_SECTIONS: tuple[str, ...] = (
     "pluginGroups",
-    "servers",
     "mirrors",
     "profiles",
     "activeProfiles",
 )
 _MAVEN_SETTINGS_NS = "http://maven.apache.org/SETTINGS/1.0.0"
-# <server> children that carry a credential; stripped wholesale when a server's password is not
-# plaintext (encrypted {...} or ${...} interpolation), fail-closed.
-_MAVEN_CREDENTIAL_TAGS: frozenset[str] = frozenset(
-    {"username", "password", "privateKey", "passphrase"}
-)
-# A Maven-encrypted value is wrapped in unescaped curly braces, e.g. ``{COQLCE6DU6GtcS5P=}``.
-_ENCRYPTED = re.compile(r"(?<!\\)\{.*?[^\\]\}", re.DOTALL)
-# Any ``${...}`` interpolation expression (``${env.X}``, ``${user.home}``, etc.).
-_INTERPOLATION = re.compile(r"\$\{[^}]*\}")
-
-
-def _is_plaintext(value: str | None) -> bool:
-    """True when ``value`` is a usable plaintext credential (no ``{...}`` cipher, no ``${...}``)."""
-    if not value:
-        return False
-    return not _ENCRYPTED.search(value) and not _INTERPOLATION.search(value)
 
 
 def _nono_proxy_fields(proxy: ProxyHandle) -> tuple[str, str, str] | None:
@@ -93,44 +66,6 @@ def _proxy_token(proxy: ProxyHandle) -> str:
     return dict(proxy.sandbox_env()).get("NONO_PROXY_TOKEN", "")
 
 
-def _strip_non_plaintext_credentials(servers: ET.Element) -> None:
-    """Strip credential tags from every ``<server>`` whose password is not plaintext (in place).
-
-    Plaintext passwords pass through untouched. An encrypted (``{...}``) or interpolated
-    (``${...}``) password cannot be used in the sandbox (no master key is staged; the child has no
-    dev env), so ALL of that server's ``_MAVEN_CREDENTIAL_TAGS`` are removed (fail-closed: never
-    leave a half or literal secret) and a value-free warning is logged. The server keeps its id +
-    non-secret config.
-    """
-    for server in list(servers):
-        if not isinstance(server.tag, str):
-            continue
-        sid = ""
-        password: str | None = None
-        for sub in server:
-            if not isinstance(sub.tag, str):
-                continue
-            name = _local_name(sub.tag)
-            if name == "id":
-                sid = (sub.text or "").strip()
-            elif name == "password":
-                password = sub.text
-        # A server with no <password> (anonymous, or privateKey-only) is left as is.
-        if password is None:
-            continue
-        if _is_plaintext(password):
-            continue
-        for sub in list(server):
-            if isinstance(sub.tag, str) and _local_name(sub.tag) in _MAVEN_CREDENTIAL_TAGS:
-                server.remove(sub)
-        logger.warning(
-            "withholding Maven credential for server %r: only plaintext passwords are supported "
-            "(encrypted {...} / ${...} interpolation is not), so its credentials are stripped and "
-            "auth for that repository will fail in the sandbox",
-            sid,
-        )
-
-
 def _stage_maven_settings(
     scratch: Path,
     proxy: ProxyHandle,
@@ -140,16 +75,14 @@ def _stage_maven_settings(
     """Stage ``<scratch>/settings.xml`` (0600) and return its path.
 
     Runner-generated because only the runner holds the proxy (and its token). The host file's
-    ``_MAVEN_REUSED_SECTIONS`` (servers, mirrors, profiles, …) are copied over when it is a
+    ``_MAVEN_REUSED_SECTIONS`` (mirrors, profiles, ...) are copied over when it is a
     readable, parseable file; otherwise the file carries only ``<proxies>``. An unparseable proxy
     URL yields no ``<proxies>``. Best-effort throughout: none of these cases raises.
 
-    Plaintext ``<server>`` credentials are kept exactly as written; an encrypted or interpolated
-    password has its server's credentials stripped (see :func:`_strip_non_plaintext_credentials`).
-    Maven reaches the repository over the normal CONNECT egress proxy (the staged ``<proxies>``
-    block), like pip/uv/git; there is no reverse-proxy credential route, so a Maven repository on a
-    shared host (e.g. one artifact host also serving PyPI) does not disturb other toolchains'
-    access to that host.
+    ``<servers>`` is never copied: host credentials reach nono as credential routes, never this
+    file. Maven reaches the repository over the CONNECT egress proxy (the staged ``<proxies>``
+    block), which TLS-intercepts a routed host and adds the credential to GET/HEAD requests on
+    the repository path; there is no reverse-proxy route or URL rewriting.
     """
     host_root: ET.Element | None = None
     if host_settings is not None and host_settings.is_file():
@@ -167,9 +100,6 @@ def _stage_maven_settings(
         for section in host_root:
             if isinstance(section.tag, str) and _local_name(section.tag) in _MAVEN_REUSED_SECTIONS:
                 sections.setdefault(_local_name(section.tag), section)
-
-    if "servers" in sections:
-        _strip_non_plaintext_credentials(sections["servers"])
 
     root = ET.Element(q("settings"))
     for name in _MAVEN_REUSED_SECTIONS:

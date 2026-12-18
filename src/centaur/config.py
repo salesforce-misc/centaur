@@ -790,6 +790,24 @@ class ResolvedSandboxPolicy:
     allow_all_egress: bool = False
     loopback_ports: tuple[int, ...] = ()
 
+    def permits(self, host: str, derived_hosts: tuple[str, ...]) -> bool:
+        """Whether a turn under this policy may reach ``host`` (exact or leading-``*.`` match).
+
+        ``derived_hosts`` are the hosts the runner always allows. Same pattern rules as
+        :func:`_validate_egress_entry`; always True under ``allow_all_egress``.
+        """
+        if self.allow_all_egress:
+            return True
+        host = host.lower()
+        for pattern in (*derived_hosts, *self.egress_allow):
+            pattern = pattern.lower()
+            if pattern.startswith("*."):
+                if host.endswith(pattern[1:]):
+                    return True
+            elif host == pattern:
+                return True
+        return False
+
     def describe(
         self,
         *,
@@ -804,7 +822,7 @@ class ResolvedSandboxPolicy:
         toollog, so what the agent is told can't drift from what the sandbox enforces.
         ``derived_hosts`` are the hosts the runner always allows (the model backend hosts), surfaced
         so the agent sees the full reachable set. ``deps_root`` (implement/verify) names the
-        persistent shared dependency cache the package managers are already pointed at, and
+        repository's persistent dependency cache the package managers are already pointed at, and
         ``java_home`` the JDK exported as ``JAVA_HOME``; without them the text omits those
         sentences. ``buildenv`` is the ``[buildenv]`` config the build env's package indexes come
         from (``None`` = all public defaults); with ``deps_root`` the text names the index and
@@ -825,12 +843,14 @@ class ResolvedSandboxPolicy:
         build_env = ""
         if deps_root is not None:
             build_env = (
-                f" A persistent dependency cache shared across runs is mounted read-write at "
+                f" A persistent dependency cache for this repository is mounted read-write at "
                 f"{deps_root}; package managers (uv, pip, npm, yarn, gradle, maven, cargo, go) are "
                 "already pointed at it through their env vars, so do not override those cache "
-                f"locations. {_describe_indexes(buildenv or BuildenvConfig())} Interpreters and "
+                f"locations. {_describe_indexes(buildenv or BuildenvConfig())} Registry "
+                "credentials are added by the network proxy for downloads, so do not configure "
+                "tokens; publishing or deploying cannot authenticate. Interpreters and "
                 "toolchains are host-provided, not downloaded: uv will not fetch a Python (use an "
-                "installed or already-cached one), and the JDK is whatever the host has. If a "
+                "installed host one), and the JDK is whatever the host has. If a "
                 "required Python or JDK version is missing, report that rather than trying to "
                 "download one."
             )
@@ -911,9 +931,10 @@ class BuildenvConfig(BaseModel):
 
     All optional; unset means each tool's PUBLIC default (pypi.org for uv/pip, registry.npmjs.org
     for npm), the out-of-box behavior. Point these at an internal mirror if you run one (and allow
-    its host in ``[sandbox.implement].egress_allow``). These are INDEX URLS, not credentials: auth
-    to a private index still comes from the staged host config (``pip.conf`` / ``.npmrc`` / Maven
-    ``settings.xml``), never from here. Consumed by ``sandbox/buildenv/indexes.py``.
+    its host in ``[sandbox.implement].egress_allow``). Userinfo in these URLs is treated as a
+    credential: the parent turns it into a proxy credential route (GET/HEAD on the repository path)
+    and strips it from the URLs the turn sees, the same as userinfo in the host ``pip.conf``.
+    Consumed by ``sandbox/buildenv/indexes.py`` and ``sandbox/buildenv/credentials.py``.
 
     Capability-honest per toolchain (no knob a tool cannot use): uv and pip take a primary index
     plus a list of additional indexes; npm takes exactly one default registry (its multi-repo story
@@ -1310,10 +1331,13 @@ class Settings:
 
     @property
     def deps_dir(self) -> Path:
-        """Persistent, centaur-owned dependency caches (``__deps__``) shared by implement/verify.
+        """Root of the persistent, centaur-owned per-repo dependency caches (``__deps__``).
 
-        One subdir per ecosystem plus the built JDK truststore. Never deleted by centaur and holds
-        no credential; delete a subdir by hand to reset a broken or stale cache.
+        Each repo's implement/verify turns get ``__deps__/<repo_key>`` (keyed like the mirror) with
+        one subdir per ecosystem; same-repo tasks share it, and no turn can write another repo's
+        cache or ``__deps__`` itself. Holds no credential and no truststore (build credentials are
+        proxy routes; the JDK truststore lives under ``state_dir/trust``). Never deleted by
+        centaur; delete a subdir by hand to reset a broken or stale cache.
         """
         return self.state_dir / "__deps__"
 

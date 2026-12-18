@@ -1,9 +1,8 @@
 """Unit tests for ``centaur.sandbox.buildenv.maven``: ``settings.xml`` staging + ``MAVEN_ARGS``.
 
-Staging posture (plaintext-only): the host ``settings.xml`` is staged with each ``<server>``'s
-PLAINTEXT credentials kept as written; an encrypted (``{...}``) or ``${...}``-interpolated password
-has its server's credentials STRIPPED (fail-closed). The host ``settings-security.xml`` (master key)
-is never staged. The sandbox reads the staged file; the egress allow-list is the containment.
+Staging posture: the host ``settings.xml`` is staged without its ``<servers>`` section (plaintext
+credentials become nono routes in the parent); mirrors, profiles and the nono proxies are kept. The
+host ``settings-security.xml`` (master key) is never staged.
 """
 
 from __future__ import annotations
@@ -48,12 +47,6 @@ def _write(tmp_path: Path, xml: str) -> Path:
     return path
 
 
-def _server_by_id(root: ET.Element, sid: str) -> ET.Element:
-    matches = [s for s in _elements(root, "server") if _child_text(s, "id") == sid]
-    assert len(matches) == 1, sid
-    return matches[0]
-
-
 # ---------------------------------------------------------------------------------------
 # _stage_maven_settings: structure, proxy block, plaintext credentials
 # ---------------------------------------------------------------------------------------
@@ -68,7 +61,6 @@ def test_stage_maven_settings_merges_host_sections_in_canonical_order(
     assert _mode(path) == 0o600
     root = ET.fromstring(path.read_text())
     assert [_local(c.tag) for c in root] == [
-        "servers",
         "mirrors",
         "proxies",
         "profiles",
@@ -84,23 +76,28 @@ def test_stage_maven_settings_merges_host_sections_in_canonical_order(
         assert _child_text(proxy, "password") == "tok"
 
 
-def test_stage_maven_settings_keeps_plaintext_server_credentials(
+def test_stage_maven_settings_drops_servers_and_keeps_mirrors_profiles_and_proxies(
     tmp_path: Path, scratch: Path, fake_proxy: Any, host_settings: Any
 ) -> None:
-    # The fixture's server carries a plaintext password; it is copied through UNCHANGED (not
-    # stripped, not pre-resolved). Maven uses it directly in the sandbox.
+    # Host credentials become nono routes in the parent; the staged file carries none of them.
     host = host_settings.write(tmp_path / "home")
-    path = maven._stage_maven_settings(scratch, fake_proxy(), host_settings=host)
-    server = _server_by_id(ET.fromstring(path.read_text()), "artifacts")
-    assert _child_text(server, "username") == "dev"
-    assert _child_text(server, "password") == host_settings.password
+    path = maven._stage_maven_settings(scratch, fake_proxy(token="tok"), host_settings=host)
+    body = path.read_text()
+    root = ET.fromstring(body)
+    assert host_settings.password not in body
+    assert not _elements(root, "servers")
+    assert not _elements(root, "server")
+    assert [_child_text(m, "url") for m in _elements(root, "mirror")] == [
+        "https://repo.example.com/repository/public"
+    ]
+    assert [_child_text(p, "id") for p in _elements(root, "profile")] == ["corp"]
+    assert [(a.text or "").strip() for a in _elements(root, "activeProfile")] == ["corp"]
+    assert len(_elements(root, "proxy")) == 2
 
 
-def test_stage_maven_settings_strips_encrypted_and_interpolated_credentials(
+def test_stage_maven_settings_drops_every_server_credential_form(
     tmp_path: Path, scratch: Path, fake_proxy: Any
 ) -> None:
-    # Only plaintext is supported: a {...}-encrypted or ${...}-interpolated password has its
-    # server's credentials STRIPPED (fail-closed), and the secret text never reaches the file.
     xml = """<?xml version="1.0" encoding="UTF-8"?>
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
   <servers>
@@ -109,26 +106,16 @@ def test_stage_maven_settings_strips_encrypted_and_interpolated_credentials(
     <server><id>env</id><username>${env.MVN_USER}</username>
       <password>${env.MVN_PASS}</password></server>
     <server><id>plain</id><username>u</username><password>plain-pw</password></server>
+    <server><id>hdr</id><configuration><httpHeaders><property><name>X-Token</name>
+      <value>hdr-SECRET</value></property></httpHeaders></configuration></server>
   </servers>
 </settings>
 """
     host = _write(tmp_path, xml)
     body = maven._stage_maven_settings(scratch, fake_proxy(), host_settings=host).read_text()
-    root = ET.fromstring(body)
-    # Non-plaintext secrets gone entirely.
-    assert "{COQLCE6DU6GtcS5P=}" not in body
-    assert "${env.MVN_USER}" not in body
-    assert "${env.MVN_PASS}" not in body
-    # The stripped servers keep id + non-secret config but no credentials.
-    for sid in ("enc", "env"):
-        server = _server_by_id(root, sid)
-        assert _child_text(server, "password") is None
-        assert _child_text(server, "username") is None
-    assert [_child_text(t, "timeout") for t in _elements(root, "configuration")] == ["120"]
-    # The plaintext server is kept intact.
-    plain = _server_by_id(root, "plain")
-    assert _child_text(plain, "username") == "u"
-    assert _child_text(plain, "password") == "plain-pw"
+    for secret in ("{COQLCE6DU6GtcS5P=}", "${env.MVN_PASS}", "plain-pw", "hdr-SECRET"):
+        assert secret not in body
+    assert not _elements(ET.fromstring(body), "server")
 
 
 def test_stage_maven_settings_without_host_file_writes_only_proxies(
@@ -173,7 +160,7 @@ def test_stage_maven_settings_with_unparseable_proxy_url_still_writes_a_file(
     assert path.is_file()
     root = ET.fromstring(path.read_text())
     assert not _elements(root, "proxy")
-    assert [_child_text(s, "id") for s in _elements(root, "server")] == ["artifacts"]
+    assert [_child_text(m, "id") for m in _elements(root, "mirror")] == ["artifacts-mirror"]
 
 
 def test_stage_maven_settings_never_stages_settings_security(

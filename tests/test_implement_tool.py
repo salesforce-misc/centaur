@@ -238,6 +238,9 @@ async def test_implement_builds_runner_with_the_model_hosts(
     await impl_tool.centaur_implement(task_id="task-1")
     assert len(seen) == 1
     assert seen[0]["args"] == _settings.model_hosts  # model hosts only
+    # Build credentials become proxy routes at runner start, with parent-only state under state_dir.
+    assert seen[0]["kwargs"]["build_state_dir"] == _settings.state_dir
+    assert "credential_routes" in seen[0]["kwargs"]
 
 
 async def test_verify_builds_runner_with_the_model_hosts(
@@ -266,6 +269,8 @@ async def test_verify_builds_runner_with_the_model_hosts(
     await verify_tool.centaur_verify(task_id="task-1", context="x")
     assert len(seen) == 1
     assert seen[0]["args"] == settings.model_hosts  # model hosts only
+    assert seen[0]["kwargs"]["build_state_dir"] == settings.state_dir
+    assert "credential_routes" in seen[0]["kwargs"]
 
 
 # ---------------------------------------------------------------------------------------

@@ -203,7 +203,7 @@ async def _run_stage(
     budget = settings.turn_budget(agent, mt)
 
     worktree = session.worktree
-    build = prepare_build_env(settings, worktree.path)
+    build = prepare_build_env(settings, worktree.path, session.manifest.repo_key)
     turn = AgentTurn(
         module=_IMPL_CHILD,
         model_base_url=mt.base_url,

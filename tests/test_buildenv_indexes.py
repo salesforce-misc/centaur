@@ -60,3 +60,19 @@ def test_npm_registry_env_sets_the_single_registry_when_configured() -> None:
     assert indexes._npm_registry_env(PackageIndexes(npm_registry=MIRROR_NPM)) == {
         "npm_config_registry": MIRROR_NPM
     }
+
+
+def test_index_env_never_carries_url_userinfo() -> None:
+    # Credentials in [buildenv] URLs become proxy routes; the env holds the bare URL.
+    idx = PackageIndexes(
+        pypi_index="https://u:IDX-SECRET@nx.example/repository/pypi-all/simple",
+        pypi_extra_indexes=("https://a:EXTRA-SECRET@one.example/pypi/simple",),
+    )
+    uv = indexes._uv_env(idx)
+    pip = indexes._pip_index_env(idx, set())
+    assert uv["UV_DEFAULT_INDEX"] == "https://nx.example/repository/pypi-all/simple"
+    assert uv["UV_INDEX"] == "https://one.example/pypi/simple"
+    assert pip == {
+        "PIP_INDEX_URL": "https://nx.example/repository/pypi-all/simple",
+        "PIP_EXTRA_INDEX_URL": "https://one.example/pypi/simple",
+    }

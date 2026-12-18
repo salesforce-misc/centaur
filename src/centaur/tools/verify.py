@@ -20,6 +20,7 @@ writable verify turn runs in the implement-profile sandbox; git credentials stay
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -27,6 +28,7 @@ from pydantic import Field
 from centaur import plans, workspace
 from centaur.config import Settings, load_settings
 from centaur.sandbox import AgentTurnRunner
+from centaur.sandbox.buildenv import prepare_build_credentials
 from centaur.toollog import current_tool_call
 from centaur.tools._requires import Resource, current_session, requires, resolve_session_manifest
 from centaur.tools._trace import trace
@@ -108,7 +110,7 @@ async def centaur_verify(
 
     # A dedicated writable runner on the implement profile (verify executes the suite), torn down
     # when the run ends.
-    runner = _implement_runner(settings)
+    runner = _implement_runner(settings, session.worktree.path)
     try:
         result: VerifyResultOut = await run_verify(
             inputs, session, VerifyDeps(settings=settings, runner=runner)
@@ -134,11 +136,17 @@ async def centaur_verify(
     }
 
 
-def _implement_runner(settings: Settings) -> AgentTurnRunner:
-    """The implement-profile runner for a verify turn.
+def _implement_runner(settings: Settings, worktree: Path) -> AgentTurnRunner:
+    """The implement-profile runner for ``worktree``, with its build credential routes.
 
-    Host Maven/npm/pip credentials are not handled here: the parent STAGES them into per-turn
-    scratch config files (see ``buildenv``), bounded by the egress allow-list.
+    Host Maven/npm/pip credentials become proxy credential routes at runner start (see
+    :func:`centaur.sandbox.buildenv.prepare_build_credentials`); the turn never sees them.
     """
     policy = settings.sandbox.resolve("implement")
-    return AgentTurnRunner(*settings.model_hosts, policy=policy)
+    routes = prepare_build_credentials(settings, worktree, policy)
+    return AgentTurnRunner(
+        *settings.model_hosts,
+        policy=policy,
+        credential_routes=routes,
+        build_state_dir=settings.state_dir,
+    )

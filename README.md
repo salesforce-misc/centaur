@@ -153,7 +153,7 @@ The manifest mutation tools report what the call did in a `state` field: `centau
 
 | Tool | What it does |
 | --- | --- |
-| `centaur_preflight(check_reasoning=False)` | Readiness check (config, model key, sandbox, `git`, `gh`). Run first. |
+| `centaur_preflight(check_reasoning=False)` | Readiness check (config, model key, sandbox, `git`, `gh`, build credential routes). Run first. |
 | `centaur_manifest_create(task_id, target_repo, target_branch="", pr_base_repo="", description="", acceptance_criteria=[])` | Binds a task to its one repo and records its requirements (`AC-1..AC-N`). `state` is `new` or `revised`. |
 | `centaur_manifest_update(task_id, description="", acceptance_criteria=[], remove_acceptance_criteria=[])` | Amends the requirements. Follow with `centaur_plan` to revise. |
 | `centaur_manifest_get(task_id)` / `centaur_manifest_list(repo_key="", state_filter="")` | Manifest plus computed work-state; `get` also returns the plan. |
@@ -168,15 +168,15 @@ The manifest mutation tools report what the call did in a `state` field: `centau
 
 ## Supported toolchains
 
-If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config and keeps a shared dependency cache across runs.
+If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config, without its credentials, and keeps a dependency cache per repository (`<state>/__deps__/<repo_key>`, shared by that repo's tasks across runs). Older versions kept one cache directly under `__deps__`; those top-level subdirectories can be deleted.
 
 Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-managed Python are found and made available read-only; `centaur_preflight` reports which were detected.
 
-| Ecosystem | Host config reused |
-| --- | --- |
-| Python (uv / pip) | `pip.conf` |
-| Node (npm / yarn) | `.npmrc` |
-| Java (Maven / Gradle) | `~/.m2/settings.xml` (plaintext credentials only); JDK picked from the root pom |
+| Ecosystem | Host config reused | When |
+| --- | --- | --- |
+| Python (uv / pip) | `pip.conf` | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg` or `uv.lock` in the repo root |
+| Node (npm / yarn) | `.npmrc` | `package.json` in the repo root |
+| Java (Maven / Gradle) | `~/.m2/settings.xml` (plaintext server credentials only); JDK picked from the root pom | root `pom.xml` |
 | Rust (Cargo, via rustup) | none (lightly tested) |
 | Go | none (lightly tested) |
 
@@ -190,6 +190,15 @@ To let a build reach a package index, allow its hosts:
 [sandbox.implement]
 egress_allow = ["pypi.org", "files.pythonhosted.org"]
 ```
+
+Host build credentials never enter the sandbox. centaur reads them in the parent (`.npmrc` `_authToken`, `_auth` and `username`/`_password`; userinfo in `pip.conf` and `[buildenv]` index URLs; plaintext Maven `<server>` passwords matching a mirror or repository) and hands each one to the proxy as a credential route on its registry host, for hosts the egress allow-list permits. The proxy TLS-intercepts that host and adds the credential only to GET and HEAD requests under the registry path; every other host stays a plain tunnel. The staged `.npmrc`, `pip.conf` and `settings.xml` carry registry, index, mirror and profile settings only, and build turns trust the proxy's CA through `SSL_CERT_FILE` and friends and a JDK truststore that turns can read but not write. With no route the proxy mints no CA, so the shell keeps the system CA bundle and the JDK truststore is built from that bundle alone. `centaur_preflight` lists each route (host, path, ecosystem, credential kind) without its value.
+
+Known limits:
+
+- A turn can still download through a routed credential; it just never sees it.
+- Publishing and deploying from a turn cannot authenticate: writes get no credential.
+- A registry that echoes request headers back would reflect the credential to the turn.
+- On macOS pip needs `PIP_USE_DEPRECATED=legacy-certs` (set for build turns) until nono's minted certificates carry the serverAuth extended key usage.
 
 ## Client compatibility
 
@@ -205,5 +214,7 @@ egress_allow = ["pypi.org", "files.pythonhosted.org"]
 make sync
 make check   # lint, types, tests, format: the gate CI runs
 ```
+
+Real-sandbox smoke test for credential routes (outside pytest; needs network and a registry that requires auth): in a worktree with `package.json`, `pyproject.toml` and `pom.xml`, build the runner as `centaur_implement` does (`AgentTurnRunner(*settings.model_hosts, policy=settings.sandbox.resolve("implement"), credential_routes=prepare_build_credentials(settings, worktree, policy), build_state_dir=settings.state_dir)`), and run `centaur.sandbox._probe` with a `smoke` job whose commands are `npm view <pkg>`, `uv pip download <pkg>` (or `pip download <pkg>`) and `mvn dependency:get -Dartifact=<gav>`, on an `AgentTurn` from `prepare_build_env(settings, worktree, repo_key)`. Each command should succeed, and fail with 401 when run with `credential_routes=()`. Then grep the scratch dir, the turnlog and the probe output for the credential value: it must not appear.
 
 The repo's `.mcp.json` (Claude) and `.pi/mcp.json` (pi) run your checkout via `uv run --project .`. The pi config sets `XDG_CONFIG_HOME`/`XDG_STATE_HOME` to `~/.centaur-dev`, so dev config and state stay separate from a release install; to write the dev config, prefix the configure command above with `XDG_CONFIG_HOME=$HOME/.centaur-dev/config uv run`. Contributor guidance lives in `AGENTS.md`.

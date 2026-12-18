@@ -31,6 +31,7 @@ toolchain has changed.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -38,6 +39,7 @@ from pydantic import Field
 from centaur import plans, state
 from centaur.config import Settings, load_settings
 from centaur.sandbox import AgentTurnRunner
+from centaur.sandbox.buildenv import prepare_build_credentials
 from centaur.toollog import current_tool_call
 from centaur.tools._requires import (
     Resource,
@@ -124,7 +126,7 @@ async def centaur_implement(
         session=current_session(),
     )
 
-    runner = _implement_runner(settings)
+    runner = _implement_runner(settings, current_session().worktree.path)
     try:
         result: ImplementResultOut = await build_implement_graph().run(
             inputs=None,
@@ -148,13 +150,17 @@ async def centaur_implement(
     }
 
 
-def _implement_runner(settings: Settings) -> AgentTurnRunner:
-    """The implement-profile runner.
+def _implement_runner(settings: Settings, worktree: Path) -> AgentTurnRunner:
+    """The implement-profile runner for ``worktree``, with its build credential routes.
 
-    Host Maven/npm/pip credentials are not handled here: the parent STAGES them into per-turn
-    scratch config files (see ``buildenv``), bounded by the egress allow-list. There is no
-    reverse-proxy credential route: it would break multi-toolchain repos sharing a host, e.g. one
-    artifact host serving both Maven and PyPI.
+    Host Maven/npm/pip credentials become proxy credential routes at runner start (see
+    :func:`centaur.sandbox.buildenv.prepare_build_credentials`); the turn never sees them.
     """
     policy = settings.sandbox.resolve("implement")
-    return AgentTurnRunner(*settings.model_hosts, policy=policy)
+    routes = prepare_build_credentials(settings, worktree, policy)
+    return AgentTurnRunner(
+        *settings.model_hosts,
+        policy=policy,
+        credential_routes=routes,
+        build_state_dir=settings.state_dir,
+    )
