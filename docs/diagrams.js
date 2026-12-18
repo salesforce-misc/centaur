@@ -1,6 +1,7 @@
 // Figures use the same drafting scale, plate edges and symbols as the tool diagrams.
 (() => {
-  const ink = "#24241f", paper = "#fffef7", shade = "#dedbd0", orange = "#ff5a20"
+  const ink = "var(--art-ink)", paper = "var(--art-face)"
+  const shade = "var(--art-shade)", orange = "var(--art-accent)"
   const path = (d, fill = "none", width = 1.6, stroke = ink) =>
     `<path d="${d}" stroke="${stroke}" fill="${fill}" stroke-width="${width}"/>`
   const repeat = (n, draw) => Array.from({length: n}, (_, i) => draw(i)).join("")
@@ -61,7 +62,7 @@
     path("M0 0H114V114H0Z", paper, 2) +
     repeat(11, i => path(`M${7+i*9.4} 9v12h5V9zM${7+i*9.4} 93v12h5V93z`, ink, 1)) +
     path("M15 30h84v54H15z", ink) +
-    '<text x="57" y="68" font-size="32" font-weight="700" stroke="none" fill="#fffef7" text-anchor="middle">MCP</text>')
+    `<text x="57" y="68" font-size="32" font-weight="700" stroke="none" fill="${paper}" text-anchor="middle">MCP</text>`)
 
   figure("layers", 549,
     plate("layers",213,428,172,83,21) +
@@ -107,12 +108,12 @@
     caption(345,149,"Proxy",true) +
     group("translate(0 24) scale(.895)",
     plate("isolation",184,277,164,86,23) +
-    path("M20 277V134l164-86 164 86v143l-164-86Z", "#e8e5d7",1) +
+    path("M20 277V134l164-86 164 86v143l-164-86Z", shade,1) +
     path("M20 277V134l164-86 164 86v143l-164-86Z", "url(#hatch-isolation)",1).replace("<path ", '<path opacity=".35" ') +
     path("M184 48v143M20 134l164-86 164 86","none",2.5) +
     machine("terminal","inside",160,239,1.18) +
     machine("repo","checkout",236,291,.84) +
-    path("M20 134V277L184 363 348 277V134L184 220Z", "#f7f4ea44", 1.6) +
+    path("M20 134V277L184 363 348 277V134L184 220Z", "var(--art-glass)", 1.6) +
     dashed("M20 134l164 86 164-86M184 220v143") +
     path("M20 277V134l164 86 164-86V277","none",2) +
     path("M20 277l164 86 164-86","none",3.2) +

@@ -1,10 +1,10 @@
 // Miniature drawings for the three stations in each tool diagram.
 (() => {
-  const ink = "#252521"
-  const ivory = "#fffdf6"
-  const sand = "#e5e1d6"
-  const steel = "#ada99e"
-  const orange = "#ff5a23"
+  const ink = "var(--art-ink)"
+  const ivory = "var(--art-face)"
+  const sand = "var(--art-shade)"
+  const steel = "var(--art-metal)"
+  const orange = "var(--art-accent)"
   const slope = 0.57735
 
   const path = (d, fill = "none", width = 1.6, stroke = ink) =>

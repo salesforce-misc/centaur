@@ -8,6 +8,28 @@
   const repo = "https://github.com/salesforce-misc/centaur"
   const menu = document.querySelector(".menu")
 
+  const root = document.documentElement
+  const themeToggle = $("theme-toggle")
+  const systemTheme = matchMedia("(prefers-color-scheme: dark)")
+  function applyTheme(theme) {
+    root.dataset.theme = theme
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#1b1b19" : "#faf9f4"
+    const label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+    themeToggle.setAttribute("aria-label", label)
+    themeToggle.title = label
+    themeToggle.innerHTML = icon(theme === "dark" ? "sun" : "moon")
+  }
+  applyTheme(root.dataset.theme)
+  themeToggle.hidden = false
+  systemTheme.addEventListener("change", event => {
+    if (root.hasAttribute("data-auto-theme")) applyTheme(event.matches ? "dark" : "light")
+  })
+  themeToggle.onclick = () => {
+    delete root.dataset.autoTheme
+    applyTheme(root.dataset.theme === "dark" ? "light" : "dark")
+    try { localStorage.setItem("centaur-theme", root.dataset.theme) } catch {}
+  }
+
   function expand(open) {
     menu.setAttribute("aria-expanded", String(open))
     menu.setAttribute("aria-label", open ? "Close navigation" : "Open navigation")

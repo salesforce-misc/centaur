@@ -4,6 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f4">
+  <script>
+    // Apply the saved or system theme before the stylesheet paints.
+    {
+      let theme
+      try { theme = localStorage.getItem("centaur-theme") } catch {}
+      if (theme !== "light" && theme !== "dark") {
+        theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+        document.documentElement.dataset.autoTheme = ""
+      }
+      document.documentElement.dataset.theme = theme
+    }
+  </script>
   <title>Centaur | A local software factory you own</title>
   <meta name="description" content="Plan, build and verify changes on your own machine. Use Centaur’s MCP tools from a coding harness or a workflow you write.">
   <link rel="icon" href="./assets/centaur.svg" type="image/svg+xml">
@@ -22,6 +34,8 @@
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2"/></symbol>
   <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
   <symbol id="menu" viewBox="0 0 24 24"><path d="M3 7h18M3 17h18"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 13.2A9.2 9.2 0 0 1 10.8 3 9.1 9.1 0 1 0 21 13.2Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1.5v2.3M12 20.2v2.3M1.5 12h2.3M20.2 12h2.3M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="M4 4l16 16M4 20 20 4"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
   <symbol id="terminal" viewBox="0 0 24 24"><path d="m3 5 7 7-7 7m9-1h9"/></symbol>
@@ -39,8 +53,11 @@
         <a href="#security">Security</a>
         <a href="#observability">Observability</a>
       </nav>
-      <a class="repo-link" href="https://github.com/salesforce-misc/centaur"><svg class="icon"><use href="#github"/></svg>GitHub<svg class="icon"><use href="#external"/></svg></a>
-      <button class="menu" aria-controls="navigation" aria-expanded="false" aria-label="Open navigation"><svg class="icon"><use href="#menu"/></svg></button>
+      <div class="mast-actions">
+        <a class="repo-link" href="https://github.com/salesforce-misc/centaur" aria-label="GitHub"><svg class="icon"><use href="#github"/></svg><span>GitHub</span><svg class="icon"><use href="#external"/></svg></a>
+        <button type="button" id="theme-toggle" hidden></button>
+        <button class="menu" aria-controls="navigation" aria-expanded="false" aria-label="Open navigation"><svg class="icon"><use href="#menu"/></svg></button>
+      </div>
     </div>
   </header>
   <main id="main">
@@ -65,11 +82,25 @@
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
-            <p>Set up <strong>OpenRouter</strong> for a <strong>Python</strong> project on macOS or Linux.</p>
+            <p>This example uses <strong>OpenRouter</strong> with a <strong>Python</strong> project on macOS or Linux.</p>
             <div id="steps" class="steps" role="tablist" aria-label="Quickstart steps" aria-orientation="vertical"></div>
           </div>
           <div id="step-panel" class="step-panel" role="tabpanel" tabindex="0"></div>
         </div>
+        <dl class="model-options" aria-label="Model configuration options">
+          <div>
+            <dt>Direct providers</dt>
+            <dd>Use Anthropic, OpenAI or OpenRouter directly. You can mix providers across agents.</dd>
+          </div>
+          <div>
+            <dt>Gateway mode</dt>
+            <dd>Route all agents through one OpenAI-compatible endpoint, such as LiteLLM or a local inference server.</dd>
+          </div>
+          <div>
+            <dt>Per-agent models</dt>
+            <dd>In either mode, use one model to draft a plan and set another under <code>[plan.reviewer]</code> to review it.</dd>
+          </div>
+        </dl>
         <noscript><p>Enable JavaScript for the interactive guide or <a href="https://github.com/salesforce-misc/centaur#install">read the setup instructions on GitHub</a>.</p></noscript>
       </div>
     </section>
@@ -87,6 +118,11 @@
           <div id="tool-panel" class="tool-panel" role="tabpanel" tabindex="0"></div>
         </div>
         <noscript><a href="https://github.com/salesforce-misc/centaur#mcp-tools">Read the MCP tool reference on GitHub</a></noscript>
+        <aside class="steering" aria-labelledby="steering-title">
+          <h3 id="steering-title">Steer the next call</h3>
+          <p>Did the first plan skip error cases? Try <q>Revise the plan to cover <code>--json</code> when the weather API times out.</q> Your harness can pass feedback as <code>context</code> to plan, implement or verify. Centaur still enforces each call’s permissions and budget.</p>
+          <a class="text-link" href="https://demianbrecht.com/posts/context-as-a-control-surface/">Context as a Control Surface<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        </aside>
       </div>
     </section>
 
