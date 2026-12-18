@@ -1,4 +1,4 @@
-"""Toolchain providers: package and version managers that install tools outside the OS layout.
+"""Toolchain providers for tools installed outside the OS layout.
 
 Zero or more match a host. Each grants its install tree read-only (never a mutable data dir) and
 puts its bin dir on the child PATH. Writes such as caches and registries go to ``__deps__`` through
@@ -74,6 +74,31 @@ def homebrew_contribute(facts: HostFacts) -> Contribution:
         path_tools=(prefix / "bin", prefix / "sbin"),
         jdk_lookups=(_brew_jdk_lookup(facts, prefix),),
     )
+
+
+# --- Official Go distribution -----------------------------------------------------------------
+
+_GO_ROOT = "/usr/local/go"
+
+
+def go_detect(facts: HostFacts) -> bool:
+    """Require a standalone Go install with the driver, standard library and compiler."""
+    root = facts.path(_GO_ROOT)
+    return (
+        not root.is_symlink()
+        and (root / "bin/go").is_file()
+        and (root / "src/runtime").is_dir()
+        and any(c.is_file() for c in (root / "pkg/tool").glob("*/compile"))
+    )
+
+
+def go_contribute(facts: HostFacts) -> Contribution:
+    """Grant the official Go tree read-only and let the selected binary locate its own GOROOT.
+
+    A global GOROOT would pair a higher-priority Homebrew Go with the wrong standard library.
+    """
+    root = facts.path(_GO_ROOT)
+    return Contribution(read_dirs=(root,), path_tools=(root / "bin",))
 
 
 # --- uv-managed Python interpreters -----------------------------------------------------------

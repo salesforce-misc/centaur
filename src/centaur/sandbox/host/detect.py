@@ -27,6 +27,7 @@ TOOLCHAIN_PROVIDERS: tuple[Provider, ...] = (
     Provider("node-managers", toolchains.node_managers_detect, toolchains.node_managers_contribute),
     Provider("rustup", toolchains.rustup_detect, toolchains.rustup_contribute),
     Provider("homebrew", toolchains.homebrew_detect, toolchains.homebrew_contribute),
+    Provider("go", toolchains.go_detect, toolchains.go_contribute),
     Provider("uv-python", toolchains.uv_python_detect, toolchains.uv_python_contribute),
 )
 

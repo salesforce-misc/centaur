@@ -234,6 +234,8 @@ def test_run_stages_credential_free_host_npm_and_pip_config(
     # npm's default registry is the configured one; the staged .npmrc only adds auth/scopes.
     assert env["npm_config_registry"] == MIRROR_NPM
     assert job["_shell_env"]["npm_config_registry"] == MIRROR_NPM
+    assert env["COREPACK_NPM_REGISTRY"] == MIRROR_NPM.rstrip("/")
+    assert job["_shell_env"]["COREPACK_NPM_REGISTRY"] == MIRROR_NPM.rstrip("/")
     # No credential reaches the payload or the process env either.
     for secret in ("npm-SECRET", "pip-SECRET"):
         assert secret not in json.dumps(job)
@@ -788,7 +790,10 @@ def test_no_credential_value_reaches_payload_env_or_scratch(
         maven_build=True,
         host_maven_settings=host_maven,
         host_configs=(("npm", npmrc), ("pip", pipconf)),
-        package_indexes=PackageIndexes(npm_registry="https://u:URL-SECRET@reg.example/npm/group/"),
+        package_indexes=PackageIndexes(
+            npm_registry="https://u:URL-SECRET@reg.example/npm/group/",
+            go_proxy="https://u:GO-SECRET@reg.example/go/",
+        ),
     )
     r = (
         _route_runner(state_dir)
@@ -809,9 +814,14 @@ def test_no_credential_value_reaches_payload_env_or_scratch(
         "OTHER-SECRET",
         "MIRROR-SECRET",
         "URL-SECRET",
+        "GO-SECRET",
         host_settings.password,
     )
     assert intercepting["env"]["npm_config_registry"] == "https://reg.example/npm/group/"
+    shell_env = json.loads(intercepting["files"]["input.json"])["_shell_env"]
+    for env in (intercepting["env"], shell_env):
+        assert env["COREPACK_NPM_REGISTRY"] == "https://reg.example/npm/group"
+        assert env["GOPROXY"] == "https://reg.example/go/"
     left = {p.name: p.read_text() for p in state_scratch.rglob("*") if p.is_file()}
     for secret in secrets:
         assert not any(secret in body for body in intercepting["files"].values()), secret

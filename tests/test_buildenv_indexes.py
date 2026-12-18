@@ -1,4 +1,4 @@
-"""Unit tests for ``centaur.sandbox.buildenv.indexes``: configurable PyPI/npm indexes + uv policy.
+"""Unit tests for configurable Python, npm/Corepack and Go package sources and uv policy.
 
 Indexes are operator-configured (``[buildenv]`` -> ``PackageIndexes``), defaulting to each tool's
 public registry; an internal mirror is opt-in. uv ignores pip.conf, so its index env is the only way
@@ -7,7 +7,9 @@ to steer it; pip's primary is suppressed when a host pip.conf is staged; npm has
 
 from __future__ import annotations
 
-from centaur.sandbox.buildenv import indexes
+import pytest
+
+from centaur.sandbox.buildenv import BuildEnvError, indexes
 from centaur.sandbox.buildenv.indexes import PackageIndexes
 
 MIRROR_PYPI = "https://mirror.example.com/pypi/simple"
@@ -58,8 +60,50 @@ def test_npm_registry_env_default_is_empty() -> None:
 
 def test_npm_registry_env_sets_the_single_registry_when_configured() -> None:
     assert indexes._npm_registry_env(PackageIndexes(npm_registry=MIRROR_NPM)) == {
-        "npm_config_registry": MIRROR_NPM
+        "npm_config_registry": MIRROR_NPM,
+        "COREPACK_NPM_REGISTRY": "https://mirror.example.com/npm",
     }
+
+
+def test_corepack_and_npm_share_the_registry_without_userinfo() -> None:
+    idx = PackageIndexes(npm_registry="https://u:NPM-SECRET@mirror.example.com/npm")
+    assert indexes._npm_registry_env(idx) == {
+        "npm_config_registry": "https://mirror.example.com/npm",
+        "COREPACK_NPM_REGISTRY": "https://mirror.example.com/npm",
+    }
+
+
+def test_go_proxy_env_leaves_defaults_alone_when_unset() -> None:
+    assert indexes._go_proxy_env(PackageIndexes()) == {}
+
+
+def test_go_proxy_env_sets_one_proxy_without_userinfo_or_fallback() -> None:
+    idx = PackageIndexes(go_proxy="https://u:GO-SECRET@mirror.example.com/go/")
+    assert indexes._go_proxy_env(idx) == {"GOPROXY": "https://mirror.example.com/go/"}
+
+
+def test_go_proxy_env_accepts_a_local_mirror() -> None:
+    idx = PackageIndexes(go_proxy="file:///repo/go-mirror")
+    assert indexes._go_proxy_env(idx) == {"GOPROXY": "file:///repo/go-mirror"}
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [
+        "https://mirror.example.com/go/,direct",
+        "https://mirror.example.com/go/|https://u:GO-SECRET@other.example.com/go/",
+        "http://u:GO-SECRET@mirror.example.com/go/",
+        "https://mirror.example.com/go/?token=GO-SECRET",
+        "file:relative/path",
+        "file://remote/mirror",
+        "direct",
+        "off",
+    ],
+)
+def test_invalid_go_proxy_rejected_without_echoing_credentials(proxy: str) -> None:
+    with pytest.raises(BuildEnvError) as exc:
+        indexes._go_proxy_env(PackageIndexes(go_proxy=proxy))
+    assert "GO-SECRET" not in str(exc.value)
 
 
 def test_index_env_never_carries_url_userinfo() -> None:

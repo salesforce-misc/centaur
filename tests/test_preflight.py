@@ -830,6 +830,49 @@ async def test_build_credentials_check_is_skipped_without_host_configs(
     assert result["status"] == "skipped"
 
 
+async def test_preflight_lists_one_shared_maven_route_and_the_go_proxy(
+    tmp_path: Path, build_home: Path
+) -> None:
+    (build_home / ".m2").mkdir()
+    (build_home / ".m2" / "settings.xml").write_text(
+        "<settings><servers><server><id>central</id><username>u</username>"
+        "<password>maven-SECRET</password></server></servers>"
+        "<profiles><profile><repositories><repository><id>central</id>"
+        "<url>https://reg.example/java/</url></repository></repositories>"
+        "<pluginRepositories><pluginRepository><id>central</id>"
+        "<url>https://reg.example/java</url></pluginRepository></pluginRepositories>"
+        "</profile></profiles></settings>"
+    )
+    settings = _settings(
+        tmp_path,
+        buildenv=BuildenvConfig(go_proxy="https://u:go-SECRET@reg.example/go/"),
+        sandbox=SandboxConfig(implement=SandboxProfileConfig(egress_allow=["reg.example"])),
+    )
+    result = await _build_credentials_check(settings)
+    assert result["status"] == "ready"
+    assert result["detail"].count("reg.example/java") == 1
+    assert "reg.example/go" in result["detail"]
+    assert "SECRET" not in repr(result)
+
+
+async def test_preflight_rejects_conflicting_credentials_only_on_allowed_routes(
+    tmp_path: Path, build_home: Path
+) -> None:
+    buildenv = BuildenvConfig(
+        pypi_index="https://u:pip-SECRET@reg.example/shared/simple/",
+        go_proxy="https://u:go-SECRET@reg.example/shared/",
+    )
+    blocked = await _build_credentials_check(_settings(tmp_path, buildenv=buildenv))
+    assert blocked["status"] == "ready"
+    sandbox = SandboxConfig(implement=SandboxProfileConfig(egress_allow=["reg.example"]))
+    allowed = await _build_credentials_check(
+        _settings(tmp_path, buildenv=buildenv, sandbox=sandbox)
+    )
+    assert allowed["status"] == "failed"
+    assert "reg.example/shared" in allowed["detail"]
+    assert "SECRET" not in repr((blocked, allowed))
+
+
 async def test_preflight_reports_unsupported_registry_without_credentials(
     tmp_path: Path, build_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

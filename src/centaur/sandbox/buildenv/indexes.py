@@ -1,4 +1,4 @@
-"""Package-index redirects for uv/pip/npm, and uv's interpreter policy.
+"""Package-index redirects for uv/pip, npm/Corepack and Go, and uv's interpreter policy.
 
 The indexes are OPERATOR-CONFIGURED (``[buildenv]`` -> :class:`PackageIndexes`), not hardcoded.
 Unset means each tool's PUBLIC default (pypi.org for uv/pip, registry.npmjs.org for npm), so an
@@ -12,8 +12,10 @@ the URL without it (:func:`strip_userinfo`).
 from __future__ import annotations
 
 from collections.abc import Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
+from centaur.sandbox.buildenv._paths import BuildEnvError
 from centaur.sandbox.buildenv.credentials import strip_userinfo
 
 # uv's index env vars (uv >= 0.7). ``UV_DEFAULT_INDEX`` is the primary; ``UV_INDEX`` is a
@@ -49,13 +51,14 @@ class PackageIndexes:
     """Operator-configured package indexes for a build turn (from ``[buildenv]``).
 
     All optional: ``None``/empty leaves each tool at its public default. ``pypi_index`` is the
-    uv/pip primary; ``pypi_extra_indexes`` are additional uv/pip indexes; ``npm_registry`` is npm's
-    single default registry.
+    uv/pip primary, ``pypi_extra_indexes`` are additional uv/pip indexes, ``npm_registry`` supplies
+    npm and Corepack, and ``go_proxy`` selects a single Go module proxy.
     """
 
     pypi_index: str | None = None
     pypi_extra_indexes: tuple[str, ...] = ()
     npm_registry: str | None = None
+    go_proxy: str | None = field(default=None, repr=False)
 
 
 def _uv_env(indexes: PackageIndexes) -> dict[str, str]:
@@ -74,14 +77,36 @@ def _uv_env(indexes: PackageIndexes) -> dict[str, str]:
 
 
 def _npm_registry_env(indexes: PackageIndexes) -> dict[str, str]:
-    """``{npm_config_registry: <configured>}`` when a registry is configured, else ``{}``.
+    """Use the same registry for npm packages and Corepack's package manager downloads.
 
     Unset leaves npm at registry.npmjs.org. A staged host ``.npmrc`` still supplies scope mappings;
     this only replaces the top-level default registry.
     """
     if indexes.npm_registry is None:
         return {}
-    return {_NPM_REGISTRY_VAR: strip_userinfo(indexes.npm_registry)}
+    registry = strip_userinfo(indexes.npm_registry)
+    # Corepack appends "/<package>" to its base URL, including the slash.
+    return {_NPM_REGISTRY_VAR: registry, "COREPACK_NPM_REGISTRY": registry.rstrip("/")}
+
+
+def _go_proxy_url(url: str) -> str:
+    """Return a single credential-free proxy URL without any Go fallback directives."""
+    # Go splits on either delimiter. Treating a list as one URL could expose the credentials
+    # of a later proxy in the first URL's path.
+    if "," in url or "|" in url:
+        raise BuildEnvError("Set [buildenv].go_proxy to a single Go module proxy URL")
+    proxy = strip_userinfo(url)
+    parts = urlsplit(proxy)
+    if parts.scheme == "file" and (parts.netloc or not parts.path.startswith("/")):
+        raise BuildEnvError("A Go file proxy requires an absolute file:/// path")
+    return proxy
+
+
+def _go_proxy_env(indexes: PackageIndexes) -> dict[str, str]:
+    """Leave Go's defaults alone unless a single module proxy is configured."""
+    if indexes.go_proxy is None:
+        return {}
+    return {"GOPROXY": _go_proxy_url(indexes.go_proxy)}
 
 
 def _pip_index_env(indexes: PackageIndexes, staged_ecosystems: Set[str]) -> dict[str, str]:

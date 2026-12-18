@@ -18,7 +18,7 @@ Implement/verify turns get a build env (:func:`prepare_build_env`, parent side):
 * the JDK the pom targets (``java_home -v N``) granted read-only as ``JAVA_HOME``. The runner
   builds the PKCS12 truststore (system roots plus the intercept CA) in a parent-owned dir.
 
-One module per concern: ``caches`` (``__deps__`` redirects), ``indexes`` (configurable PyPI/npm/uv),
+One module per concern: ``caches`` (``__deps__`` redirects), ``indexes`` (Python, npm/Corepack, Go),
 ``hostconfig`` (npm/pip host config), ``maven`` (``settings.xml`` + ``MAVEN_ARGS``) and ``java``
 (JDK, pom release, truststore). This package
 orchestrates them: :func:`prepare_build_env` resolves a turn's :class:`BuildEnv` and
@@ -38,6 +38,7 @@ from centaur.sandbox.buildenv._paths import BuildEnvError
 from centaur.sandbox.buildenv.caches import _cache_env, ensure_deps_root
 from centaur.sandbox.buildenv.credentials import (
     CredentialRoute,
+    distinct_routes,
     parse_index_urls,
     parse_maven_servers,
     routes_for,
@@ -51,6 +52,8 @@ from centaur.sandbox.buildenv.hostconfig import (
 )
 from centaur.sandbox.buildenv.indexes import (
     PackageIndexes,
+    _go_proxy_env,
+    _go_proxy_url,
     _npm_registry_env,
     _pip_index_env,
     _uv_env,
@@ -155,9 +158,10 @@ def resolve_shell_env(
       (pypi.org). URL userinfo is never carried. ``UV_PYTHON_DOWNLOADS=never`` stops uv reaching
       github.com for a managed interpreter: it uses a host Python or fails loudly, the
       host-provided-toolchain rule the JDK follows.
-    * with ``deps_root``: ``npm_config_registry`` points npm's default registry at the configured
-      ``[buildenv].npm_registry`` when set, else npm's public default (registry.npmjs.org). A staged
-      ``.npmrc`` still supplies scope mappings. Lockfile ``resolved`` URLs are not rewritten.
+    * with ``deps_root``: ``npm_config_registry`` and ``COREPACK_NPM_REGISTRY`` point at
+      ``[buildenv].npm_registry`` when set. A staged ``.npmrc`` still supplies scope mappings.
+      Lockfile ``resolved`` URLs are not rewritten. ``[buildenv].go_proxy`` sets ``GOPROXY`` to a
+      single module proxy when configured. All three variables exclude URL userinfo.
     * ``JAVA_HOME`` when ``java_home`` is given; the override var of each staged host config
       (``NPM_CONFIG_USERCONFIG``/``PIP_CONFIG_FILE``) pointing at its scratch copy.
 
@@ -181,6 +185,7 @@ def resolve_shell_env(
         env.update(_cache_env(deps_root))
         env.update(_uv_env(indexes))
         env.update(_npm_registry_env(indexes))
+        env.update(_go_proxy_env(indexes))
         # pip's default truststore on macOS rejects nono's minted leaf certificates; legacy-certs
         # makes pip verify against the CA bundle above (on Linux it changes nothing else).
         env["PIP_USE_DEPRECATED"] = "legacy-certs"
@@ -244,13 +249,13 @@ def host_credential_routes(
         for registry in parse_index_urls([be.npm_registry], ecosystem="npm"):
             # The configured default takes precedence over .npmrc at the same host and path.
             routes = [
-                r
-                for r in routes
-                if (r.ecosystem, r.host, r.path_prefix)
-                != ("npm", registry.host, registry.path_prefix)
+                r for r in routes if r.ecosystem != "npm" or r.destination != registry.destination
             ]
             routes.append(registry)
-    return tuple(routes)
+    if be.go_proxy is not None:
+        _go_proxy_url(be.go_proxy)  # Reject proxy lists before parsing or reporting a route.
+        routes.extend(parse_index_urls([be.go_proxy], ecosystem="go"))
+    return distinct_routes(routes)
 
 
 def prepare_build_credentials(
@@ -294,5 +299,6 @@ def prepare_build_env(settings: Settings, worktree: Path, repo_key: str) -> Buil
             pypi_index=be.pypi_index,
             pypi_extra_indexes=tuple(be.pypi_extra_indexes),
             npm_registry=be.npm_registry,
+            go_proxy=be.go_proxy,
         ),
     )

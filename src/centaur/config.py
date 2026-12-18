@@ -20,11 +20,8 @@ resolution is deterministic parent code; the sandboxed agent never
 resolves, is handed, or is required to handle a secret — the child gets only a static per-turn
 key in its env.
 
-Deterministic parent code may also reuse the developer's existing host build config (e.g.
-``~/.m2/settings.xml``) by copying it into a build's own config files in per-turn scratch (see
-``sandbox/runner.py``). The sandbox can read those files — that is how the build tool gets its
-credential — so the containment for any such credential is the sandbox egress allow-list, not
-hiding it from the sandbox.
+The parent stages credential-free build settings in per-turn scratch. The proxy adds registry
+credentials to allowed downloads. See ``sandbox/buildenv`` and ``sandbox/runner.py``.
 """
 
 from __future__ import annotations
@@ -848,11 +845,9 @@ class ResolvedSandboxPolicy:
                 "already pointed at it through their env vars, so do not override those cache "
                 f"locations. {_describe_indexes(buildenv or BuildenvConfig())} Registry "
                 "credentials are added by the network proxy for downloads, so do not configure "
-                "tokens; publishing or deploying cannot authenticate. Interpreters and "
-                "toolchains are host-provided, not downloaded: uv will not fetch a Python (use an "
-                "installed host one), and the JDK is whatever the host has. If a "
-                "required Python or JDK version is missing, report that rather than trying to "
-                "download one."
+                "tokens. Publishing or deploying cannot authenticate. Use the host toolchains. "
+                "If a required Python, JDK or Go version is missing, report it immediately "
+                "without manually installing one."
             )
             if java_home is not None:
                 build_env += f" JAVA_HOME is set to the JDK at {java_home}."
@@ -909,11 +904,17 @@ def _describe_indexes(buildenv: BuildenvConfig) -> str:
         npm = "registry.npmjs.org"
     else:
         npm = _url_host(buildenv.npm_registry) or "a configured registry"
+    go = ""
+    if buildenv.go_proxy is not None:
+        from centaur.sandbox.buildenv.indexes import _go_proxy_url
+
+        host = _url_host(_go_proxy_url(buildenv.go_proxy))
+        go = f"Go uses the module proxy at {host}. " if host else "Go uses a local module proxy. "
     return (
-        f"Python installs: {python}; pip follows a staged host pip.conf when there is one. npm's "
-        f"default registry is {npm}; scoped registries from a staged .npmrc still apply. Maven "
-        "uses the repositories and mirrors from the staged host settings.xml when there is one, "
-        "else Maven's defaults. Gradle uses the repository's own build configuration, with no "
+        f"{python}. pip follows a staged host pip.conf when there is one. npm and Corepack "
+        f"default to {npm}. Scoped registries from a staged .npmrc still apply. {go}"
+        "Maven uses the repositories and mirrors from the staged host settings.xml when there is "
+        "one, else Maven's defaults. Gradle uses the repository's own build configuration, with no "
         "redirect. These are already set through env vars and staged config files, so do not "
         "pass a different index or registry URL."
     )
@@ -940,8 +941,8 @@ class BuildenvConfig(BaseModel):
     Capability-honest per toolchain (no knob a tool cannot use): uv and pip take a primary index
     plus a list of additional indexes; npm takes exactly one default registry (its multi-repo story
     is per-scope ``@scope:registry`` in the user's ``.npmrc``, not a flat list), so there is no npm
-    "extra" field. Maven's repositories come from the staged ``settings.xml``, so it has no field
-    here.
+    "extra" field. Corepack uses the same default registry. Go accepts one configured module
+    proxy URL, without a fallback. Maven's repositories come from the staged ``settings.xml``.
     """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -952,6 +953,8 @@ class BuildenvConfig(BaseModel):
     pypi_extra_indexes: list[str] = Field(default_factory=list)
     # The single npm default registry (npm_config_registry). None => registry.npmjs.org.
     npm_registry: str | None = Field(default=None, min_length=1)
+    # Single Go module proxy (GOPROXY). No implicit fallback is appended.
+    go_proxy: str | None = Field(default=None, min_length=1, repr=False)
 
 
 # An ``[identities."<key>"]`` key: a lowercase ``host`` or ``host/org``.

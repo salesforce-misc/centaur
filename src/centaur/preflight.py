@@ -297,7 +297,10 @@ def _build_credentials(settings: Settings) -> CheckResult:
         derived = settings.model_hosts
     except (KeyError, ValueError):  # an invalid model config is reported by the model checks
         derived = ()
-    kept = routes_for(routes, policy, derived)
+    try:
+        kept = routes_for(routes, policy, derived)
+    except BuildEnvError as exc:
+        return CheckResult("failed", str(exc))
     lines = [f"{r.ecosystem} {r.host}{r.path_prefix or '/'} ({r.kind})" for r in kept]
     lines += [
         f"{r.ecosystem} {r.host}{r.path_prefix or '/'} dropped: not in egress allow-list"

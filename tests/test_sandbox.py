@@ -19,6 +19,7 @@ import pytest
 
 from centaur.config import ResolvedSandboxPolicy
 from centaur.sandbox import AgentTurn, SandboxError
+from centaur.sandbox.host import host_profile
 from centaur.sandbox.runner import AgentTurnRunner
 
 pytestmark = pytest.mark.skipif(not nono_py.is_supported(), reason="nono sandbox unsupported here")
@@ -366,6 +367,14 @@ def test_host_profile_lets_the_agent_stack_and_build_tools_run(
     }
     if shutil.which("uv"):
         commands["uv"] = ["uv", "--version"]
+    if "go" in host_profile().providers:
+        # The driver alone can report its version without a usable compiler or standard library.
+        # Compile a small library without linking the full runtime under the probe's 8 MiB cap.
+        (work / "bits.go").write_text(
+            'package example\nimport "math/bits"\n'
+            "func Count(v uint) int { return bits.OnesCount(v) }\n"
+        )
+        commands["go"] = ["go", "build", "-o", "bits.a", "bits.go"]
 
     runner = _runner()
     try:
@@ -386,6 +395,8 @@ def test_host_profile_lets_the_agent_stack_and_build_tools_run(
     assert failed == {}
     assert ran["cat"]["out"] == "hello"
     assert ran["git_log"]["out"].endswith(" init")
+    if "go" in commands:
+        assert (work / "bits.a").stat().st_size > 0
 
 
 def _session_like_repo(tmp_path: Path) -> tuple[Path, Path]:

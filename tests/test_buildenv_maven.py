@@ -19,6 +19,7 @@ import pytest
 from centaur.sandbox.buildenv import BuildEnvError, credentials, maven
 
 FILE_LOCK = "-Daether.syncContext.named.factory=file-lock"
+FILE_GAV = "-Daether.syncContext.named.nameMapper=file-gav"
 
 
 def _mode(path: Path) -> int:
@@ -236,6 +237,7 @@ def test_maven_args_order_repo_lock_trust_settings(deps_root: Path, scratch: Pat
         [
             f"-Dmaven.repo.local={deps_root / 'm2'}",
             FILE_LOCK,
+            FILE_GAV,
             *TRUST,
             "-s",
             str(settings_xml),
@@ -246,7 +248,7 @@ def test_maven_args_order_repo_lock_trust_settings(deps_root: Path, scratch: Pat
 
 def test_maven_args_minimal(deps_root: Path) -> None:
     assert maven._maven_args(deps_root, [], None) == (
-        f"-Dmaven.repo.local={deps_root / 'm2'} {FILE_LOCK}"
+        f"-Dmaven.repo.local={deps_root / 'm2'} {FILE_LOCK} {FILE_GAV}"
     )
 
 
