@@ -69,7 +69,7 @@ from centaur.config import (
     model_provider,
     run_secret_command,
 )
-from centaur.sandbox.buildenv import host_credential_routes
+from centaur.sandbox.buildenv import BuildEnvError, host_credential_routes
 from centaur.sandbox.buildenv.credentials import routes_for
 from centaur.sandbox.buildenv.hostconfig import _ECOSYSTEM_MARKERS
 from centaur.sandbox.host import host_profile
@@ -279,13 +279,17 @@ def _build_credentials(settings: Settings) -> CheckResult:
     Parses every located host config (npm, pip, Maven) and the ``[buildenv]`` index URLs against
     the ``implement`` egress policy: each kept route is listed as ``ecosystem host path (kind)``
     and each host outside the allow-list as dropped. Names the worktree markers that gate each
-    ecosystem. ``skipped`` when no host config yields a route.
+    ecosystem. Report unsupported credentials without their values. Skip the check when
+    no host config yields a route.
     """
     try:
         policy = settings.sandbox.resolve("implement")
     except ValueError as exc:
         return CheckResult("failed", f"{type(exc).__name__}: {exc}")
-    routes = host_credential_routes(settings, frozenset(eco for eco, _ in _ECOSYSTEM_MARKERS))
+    try:
+        routes = host_credential_routes(settings, frozenset(eco for eco, _ in _ECOSYSTEM_MARKERS))
+    except BuildEnvError as exc:
+        return CheckResult("failed", str(exc))
     gating = "; ".join(f"{eco} with {', '.join(markers)}" for eco, markers in _ECOSYSTEM_MARKERS)
     if not routes:
         return CheckResult("skipped", f"no host build credentials (routes gate on: {gating})")

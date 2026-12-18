@@ -88,6 +88,14 @@ signing_key = "<keyid>"
     `gpg.format` and `commit.gpgsign` still apply.
 - `centaur_preflight` lists each profile, the fields it sets, whether its token command yields a
   token and whether its `ssh_key` file exists.
+- A task's PR URL and base repository must use the same GitHub host as the target repository.
+  Centaur resolves SSH aliases before comparing hosts. The fork and parent may have different
+  owners. An existing task with a cross-host base can be corrected by calling
+  `centaur_manifest_create` again with a same-host base or `pr_base_repo="origin"`.
+- If you supply `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` in the environment, set
+  `GH_HOST` to the server that owns it. Centaur only forwards these variables to that server.
+  Host-specific `gh` logins and identity profiles with `gh_token_command` work independently.
+  Centaur ignores `GH_REPO` when choosing the destination.
 - HTTPS git credentials are not covered.
 
 ## Coding harness integration
@@ -147,6 +155,17 @@ From there, every tool takes only the task id:
 - **Requirements changed?** Run `centaur_manifest_update`, then `centaur_plan(task_id, context="...")` to revise, then approve again.
 - **Approval:** a draft also goes through an internal plan reviewer, and the plan is auto-approved when the reviewer signs off.
 
+Centaur checks that a resumed session is still on its task branch. If you switched branches
+or detached HEAD in the checkout, save any edits and return to the task branch before retrying.
+`centaur_land` commits pending edits and pushes that exact commit. If the session changes during
+the push or PR operation, centaur keeps the checkout and reports the pushed commit. Check the
+remote and your local edits before retrying. The task ID is the push destination on the remote.
+Use branch protection wherever you require changes to go through a PR.
+
+Repository storage keys cannot be `.` or `..`. The configured state directory may be a symlink.
+Keep the mirror, checkout and Git directory paths beneath it free of symlinks. Centaur checks
+both session paths before abandoning a task, including tasks created by older versions.
+
 The manifest mutation tools report what the call did in a `state` field: `centaur_manifest_create` returns `new` when it made the manifest and `revised` when it reattached to an existing one, `centaur_manifest_update` returns `revised`, and `centaur_manifest_abandon` returns `abandoned`.
 
 ## MCP tools
@@ -168,7 +187,9 @@ The manifest mutation tools report what the call did in a `state` field: `centau
 
 ## Supported toolchains
 
-If the repo builds on your machine, it builds in the sandbox. centaur reuses your host build config, without its credentials, and keeps a dependency cache per repository (`<state>/__deps__/<repo_key>`, shared by that repo's tasks across runs). Older versions kept one cache directly under `__deps__`; those top-level subdirectories can be deleted.
+Centaur reuses selected host build settings and keeps a dependency cache per repository
+(`<state>/__deps__/<repo_key>`, shared by that repo's tasks across runs). Older versions kept
+one cache directly under `__deps__`. Those top-level cache directories can be deleted.
 
 Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-managed Python are found and made available read-only; `centaur_preflight` reports which were detected.
 
@@ -176,7 +197,7 @@ Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-mana
 | --- | --- | --- |
 | Python (uv / pip) | `pip.conf` | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg` or `uv.lock` in the repo root |
 | Node (npm / yarn) | `.npmrc` | `package.json` in the repo root |
-| Java (Maven / Gradle) | `~/.m2/settings.xml` (plaintext server credentials only); JDK picked from the root pom | root `pom.xml` |
+| Java (Maven / Gradle) | Maven mirrors, profiles and repositories from `~/.m2/settings.xml`, JDK selected from the root pom | root `pom.xml` |
 | Rust (Cargo, via rustup) | none (lightly tested) |
 | Go | none (lightly tested) |
 
@@ -195,7 +216,29 @@ To let a build reach a package index, allow its hosts:
 egress_allow = ["pypi.org", "files.pythonhosted.org"]
 ```
 
-Host build credentials never enter the sandbox. centaur reads them in the parent (`.npmrc` `_authToken`, `_auth` and `username`/`_password`; userinfo in `pip.conf` and `[buildenv]` index URLs; plaintext Maven `<server>` passwords matching a mirror or repository) and hands each one to the proxy as a credential route on its registry host, for hosts the egress allow-list permits. The proxy TLS-intercepts that host and adds the credential only to GET and HEAD requests under the registry path; every other host stays a plain tunnel. The staged `.npmrc`, `pip.conf` and `settings.xml` carry registry, index, mirror and profile settings only, and build turns trust the proxy's CA through `SSL_CERT_FILE` and friends and a JDK truststore that turns can read but not write. With no route the proxy mints no CA, so the shell keeps the system CA bundle and the JDK truststore is built from that bundle alone. `centaur_preflight` lists each route (host, path, ecosystem, credential kind) without its value.
+Centaur reads host credentials in the parent. The proxy attaches them only to GET and HEAD
+requests under the configured registry path on allowed hosts. Run `centaur_preflight` to
+check the host, path, ecosystem and credential type without printing credentials.
+The child uses a temporary local proxy token in the proxy URLs and Maven proxy entries.
+Builds trust the proxy's CA through the CA bundle and a read-only JDK truststore.
+
+### Private registries
+
+- **npm** keeps default and scoped registry mappings. Use host-scoped `_authToken`, `_auth`
+  or `username` with `_password`. HTTPS registry URLs can also supply Basic credentials,
+  including `[buildenv].npm_registry`.
+- **pip and uv** support HTTPS credentials in index URLs. Centaur handles both hyphens and
+  underscores in pip option names. For authenticated `find-links`, use a directory URL ending
+  in `/`. Set `PIP_CONFIG_FILE=/dev/null` to skip host pip settings.
+- **Maven** matches plaintext server credentials to mirror and repository IDs. It also handles
+  HTTPS credentials in repository URLs. The staged file keeps mirror and repository selection,
+  profile activation, release and snapshot policies, and supported Java compiler and encoding
+  properties. Other host profile properties are omitted.
+
+Use literal registry URLs without query strings or fragments. Use HTTPS for embedded credentials.
+Keep one spelling of each pip option per section, since aliases count as the same option.
+Centaur omits host proxy settings and inline client keys. If your build relies on custom settings,
+verify dependency resolution with an empty cache before upgrading.
 
 Known limits:
 

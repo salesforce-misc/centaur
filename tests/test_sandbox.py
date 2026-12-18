@@ -12,6 +12,7 @@ from __future__ import annotations
 import socket
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import nono_py
 import pytest
@@ -203,9 +204,7 @@ def test_capabilities_cover_ca_bundle_dir_and_zoneinfo(tmp_path: Path, real_sand
         assert caps.path_covered(str(zoneinfo_utc.resolve()))
 
 
-def test_resolve_shell_env_is_shell_safe_and_excludes_the_proxy_token(tmp_path: Path) -> None:
-    # The SINGLE source of the shell_safe set: TMPDIR (scratch) + CA + proxy ROUTING, but never the
-    # secret proxy token the proxy also returns from env_vars().
+def test_resolve_shell_env_preserves_authenticated_local_proxy_urls(tmp_path: Path) -> None:
     from centaur.sandbox import runner as runner_mod
 
     scratch = tmp_path / "scratch"
@@ -213,11 +212,14 @@ def test_resolve_shell_env_is_shell_safe_and_excludes_the_proxy_token(tmp_path: 
     r = _runner()
     try:
         shell_env = runner_mod.resolve_shell_env(scratch, r._proxy)
+        token = dict(r._proxy.sandbox_env())["NONO_PROXY_TOKEN"]
     finally:
         r.close()
     assert shell_env["TMPDIR"] == str(scratch)
-    # Proxy routing is present; the token is NOT (it belongs to the confined set only).
-    assert shell_env.get("HTTP_PROXY") or shell_env.get("http_proxy")
+    # Build tools authenticate to the local proxy via its URLs.
+    assert token
+    for key in ("HTTP_PROXY", "HTTPS_PROXY"):
+        assert urlsplit(shell_env[key]).password == token
     assert "NONO_PROXY_TOKEN" not in shell_env
     ca = runner_mod.host_profile().ca_bundle
     if ca is not None:
@@ -225,8 +227,7 @@ def test_resolve_shell_env_is_shell_safe_and_excludes_the_proxy_token(tmp_path: 
 
 
 def test_child_env_splits_shell_safe_and_confined(tmp_path: Path) -> None:
-    # The child PROCESS gets shell_safe ∪ confined; the shell path (resolve_shell_env) must NOT
-    # carry the secrets that _child_env adds — the boundary that makes a shell leak impossible.
+    # The model key and child wiring stay out of the build environment.
     from centaur.sandbox import runner as runner_mod
 
     scratch = tmp_path / "scratch"
@@ -242,7 +243,7 @@ def test_child_env_splits_shell_safe_and_confined(tmp_path: Path) -> None:
     assert proc_env["CENTAUR_MODEL_KEY"] == "MODEL-KEY-SECRET"
     assert proc_env["CENTAUR_MODEL_BASE_URL"] == "https://gw.example/v1"
     assert proc_env["TMPDIR"] == str(scratch)
-    # The shell_safe set carries NONE of the confined secrets.
+    # The shell omits the standalone proxy token variable and process-specific fields.
     assert "CENTAUR_MODEL_KEY" not in shell_env
     assert "CENTAUR_MODEL_BASE_URL" not in shell_env
     assert "MODEL-KEY-SECRET" not in shell_env.values()

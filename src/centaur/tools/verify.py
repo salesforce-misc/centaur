@@ -81,7 +81,8 @@ async def centaur_verify(
             description=(
                 "Verify a specific PR: resolve its head/base branches and reconstruct the session "
                 "from the PR head. Use this to 'just verify a PR' without a local session. Must "
-                "be https://<host>/<owner>/<repo>/pull/<number>."
+                "be https://<host>/<owner>/<repo>/pull/<number>. For an existing task its "
+                "host must match the target repository's GitHub host."
             ),
         ),
     ] = "",

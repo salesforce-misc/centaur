@@ -7,6 +7,7 @@ import pytest
 
 from centaur import preflight
 from centaur.config import (
+    BuildenvConfig,
     LLMConfig,
     ModelConfig,
     PlanConfig,
@@ -24,6 +25,7 @@ def _settings(
     model: str = "anthropic:claude-opus-5-5",
     review_model: str = "anthropic:claude-sonnet-5-5",
     sandbox: SandboxConfig | None = None,
+    buildenv: BuildenvConfig | None = None,
 ) -> Settings:
     server = ServerSettings(
         llm=LLMConfig(),
@@ -31,6 +33,7 @@ def _settings(
         context_repos=["github.com/acme/brain"] if context_repos is None else context_repos,
         state_dir=str(tmp_path / "state"),
         sandbox=sandbox or SandboxConfig(),
+        buildenv=buildenv or BuildenvConfig(),
     )
     return Settings(path=tmp_path / "config.toml", server=server)
 
@@ -825,6 +828,19 @@ async def test_build_credentials_check_is_skipped_without_host_configs(
 ) -> None:
     result = await _build_credentials_check(_settings(tmp_path))
     assert result["status"] == "skipped"
+
+
+async def test_preflight_reports_unsupported_registry_without_credentials(
+    tmp_path: Path, build_home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    registry = f"https://reg.example/npm/?token={_NPM_TOKEN}"
+    settings = _settings(tmp_path, buildenv=BuildenvConfig(npm_registry=registry))
+    report = await _preflight(settings)
+    assert report["ready"] is False
+    checks = report["checks"]
+    assert isinstance(checks, dict)
+    assert checks["build_credentials"]["status"] == "failed"
+    assert _NPM_TOKEN not in repr(report) + caplog.text
 
 
 async def test_build_credentials_check_lists_routes_and_dropped_hosts_without_values(

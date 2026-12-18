@@ -19,7 +19,9 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
+
+from centaur.sandbox.buildenv._paths import BuildEnvError
 
 if TYPE_CHECKING:
     from centaur.config import ResolvedSandboxPolicy
@@ -30,7 +32,18 @@ CredentialKind = Literal["basic", "bearer"]
 
 # npm auth keys: dropped from the staged .npmrc whether scoped (``//host/path/:key``) or not.
 _NPM_AUTH_KEYS: frozenset[str] = frozenset({"_authToken", "_auth", "username", "_password"})
-_PIP_INDEX_KEYS: tuple[str, ...] = ("index-url", "extra-index-url")
+# Rebuild the staged files from known options. Other fields can contain arbitrary secrets
+# (including inline key material) or override the sandbox's own proxy and trust configuration.
+_NPM_REGISTRY = re.compile(r"(?:@[\w.-]+:)?registry", re.IGNORECASE)
+_NPM_FLAGS = frozenset(
+    "always-auth audit bin-links engine-strict force fund ignore-scripts install-links "
+    "legacy-peer-deps offline package-lock package-lock-only prefer-offline prefer-online "
+    "progress save save-exact strict-peer-deps strict-ssl workspaces".split()
+)
+_PIP_OPTIONS = frozenset(
+    "timeout retries trusted-host disable-pip-version-check no-cache-dir no-index no-deps "
+    "prefer-binary only-binary no-binary require-hashes pre no-input no-build-isolation".split()
+)
 # A Maven-encrypted value is wrapped in unescaped curly braces, e.g. ``{COQLCE6DU6GtcS5P=}``.
 _ENCRYPTED = re.compile(r"(?<!\\)\{.*?[^\\]\}", re.DOTALL)
 # Any ``${...}`` interpolation expression (``${env.X}``, ``${user.home}``, etc.).
@@ -71,45 +84,73 @@ def _basic(user: str, password: str) -> str:
     return base64.b64encode(f"{user}:{password}".encode()).decode()
 
 
+def _registry_parts(url: str) -> SplitResult:
+    """Validate before staging *or* describing a route. Never echo URLs in errors."""
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # validate it here, before the authority can appear in diagnostics
+    except ValueError:
+        raise BuildEnvError("Invalid build registry URL") from None
+    if (
+        parts.scheme not in ("https", "http", "file")
+        or (parts.scheme != "file" and not parts.hostname)
+        or ("@" in parts.netloc and parts.scheme != "https")
+        or "?" in url
+        or "#" in url
+        or "*" in parts.path
+        or "\\" in url
+        or _INTERPOLATION.search(url)
+        or any(c.isspace() or not c.isprintable() for c in url)
+    ):
+        raise BuildEnvError(
+            "Invalid build registry URL. Use a literal URL without wildcards, query or fragment "
+            "and HTTPS for authenticated downloads."
+        )
+    return parts
+
+
 def strip_userinfo(url: str) -> str:
-    """``url`` without any ``user:password@`` in its authority; everything else unchanged."""
-    parts = urlsplit(url)
+    """Validate a registry URL and remove any credentials from the authority."""
+    parts = _registry_parts(url)
     if "@" not in parts.netloc:
         return url
     return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
 
 
-def _index_route(url: str, ecosystem: str) -> CredentialRoute | None:
+def _index_route(url: str, ecosystem: str, *, find_links: bool = False) -> CredentialRoute | None:
     """A basic route from an index URL's userinfo, scoped to the repository root, or ``None``.
 
-    The repository root is the URL path without a trailing ``/`` and ``/simple``, so package file
-    URLs on the same repository fall inside the route.
+    Only pip indexes strip a trailing /simple so package files fall inside the route.
+    Require a directory for find-links so a file URL cannot grant access to its parent.
     """
-    parts = urlsplit(url)
+    parts = _registry_parts(url)
     if "@" not in parts.netloc:
         return None
     userinfo, _, host = parts.netloc.rpartition("@")
     user, _, password = userinfo.partition(":")
-    if not host:
-        return None
-    prefix = parts.path.rstrip("/").removesuffix("/simple").rstrip("/")
+    if find_links and not parts.path.endswith("/"):
+        raise BuildEnvError("Authenticated pip find-links requires a directory URL ending in /")
+    prefix = parts.path.rstrip("/")
+    if ecosystem == "pip" and not find_links:
+        prefix = prefix.removesuffix("/simple").rstrip("/")
     value = _basic(unquote(user), unquote(password))
     return CredentialRoute(ecosystem, host, prefix, "basic", value)
 
 
-def parse_index_urls(urls: Iterable[str]) -> tuple[CredentialRoute, ...]:
-    """Routes for the ``[buildenv]`` ``pypi_index`` / ``pypi_extra_indexes`` URLs with userinfo."""
-    return tuple(r for url in urls if (r := _index_route(url, "pip")) is not None)
+def parse_index_urls(urls: Iterable[str], *, ecosystem: str = "pip") -> tuple[CredentialRoute, ...]:
+    """Basic routes for configured registry URLs containing userinfo."""
+    return tuple(r for url in urls if (r := _index_route(url, ecosystem)) is not None)
 
 
 def parse_npmrc(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
-    """Routes from an ``.npmrc`` and the same text without auth lines or URL userinfo.
+    """Routes from an ``.npmrc`` and a safe subset of its registry and build options.
 
     ``//<host><path>/:_authToken`` is bearer; ``:_auth`` is basic as given; ``:username`` plus
     ``:_password`` (base64) is basic of ``user:password``. An unscoped or ``${...}``-interpolated
     auth value yields no route and a warning naming the host, never the value.
     """
     kept: list[str] = []
+    registries: list[str] = []
     tokens: dict[str, tuple[CredentialKind, str]] = {}
     users: dict[str, str] = {}
     passwords: dict[str, str] = {}
@@ -119,14 +160,26 @@ def parse_npmrc(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
         key, value = key.strip(), raw.strip()
         scope, colon, name = key.rpartition(":")
         auth_name = name if colon and scope.startswith("//") else key
-        if not sep or auth_name not in _NPM_AUTH_KEYS:
-            if sep and value.startswith(("http://", "https://")):
-                line = f"{key}={strip_userinfo(value)}"
-            kept.append(line)
+        if not sep or not key or key.startswith(("#", ";")):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if _NPM_REGISTRY.fullmatch(key):
+            registries.append(value)
+            kept.append(f"{key}={strip_userinfo(value)}")
+            continue
+        if auth_name not in _NPM_AUTH_KEYS:
+            if key in _NPM_FLAGS and value.lower() in ("true", "false"):
+                kept.append(f"{key}={value}")
+            elif auth_name in ("key", "cert", "keyfile", "certfile", "proxy", "https-proxy"):
+                logger.warning("omitting host npm certificate, key or proxy setting")
             continue
         if not (colon and scope.startswith("//")):
             logger.warning("dropping unscoped npm %s: only host-scoped credentials are routed", key)
             continue
+        # Scopes appear in both logs and preflight. Validate them before either can occur.
+        if _registry_parts(f"https:{scope}").username is not None:
+            raise BuildEnvError("Invalid npm credential scope")
         if "${" in value:
             logger.warning("dropping interpolated npm %s for %s: not supported", name, scope)
             continue
@@ -158,35 +211,65 @@ def parse_npmrc(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
             continue
         if host:
             routes.append(CredentialRoute("npm", host, prefix, kind, value))
+    # Prefer explicit scoped credentials to those embedded in a registry URL.
+    scopes = {(r.host, r.path_prefix) for r in routes}
+    routes.extend(
+        r
+        for r in parse_index_urls(registries, ecosystem="npm")
+        if (r.host, r.path_prefix) not in scopes
+    )
     clean = "\n".join(kept)
     return tuple(routes), clean + "\n" if clean else ""
 
 
-def parse_pip_conf(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
-    """Routes from ``index-url`` / ``extra-index-url`` userinfo and the text without userinfo.
+class _PipConfig(configparser.RawConfigParser):
+    """Normalize aliases before duplicate detection and credential extraction."""
 
-    Every section is read. Each route is basic of the unquoted ``user:password`` and scoped to
-    the repository root (see :func:`_index_route`).
+    def optionxform(self, optionstr: str) -> str:
+        return optionstr.lower().replace("_", "-").removeprefix("--")
+
+
+def parse_pip_conf(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
+    """Separate index and find-links credentials from supported pip options.
+
+    Normalize option names like pip before processing them. Build a fresh parser to avoid
+    copying host proxies, arbitrary values, comments or unprocessed DEFAULT values.
     """
-    parser = configparser.RawConfigParser()
+    parser = _PipConfig(inline_comment_prefixes=("#", ";"))
     try:
         parser.read_string(text)
+    except configparser.DuplicateOptionError:
+        raise BuildEnvError("Duplicate pip option. Keep one spelling per section.") from None
     except configparser.Error as exc:
         logger.warning("ignoring unparseable pip config: %s", type(exc).__name__)
         return (), ""
+    staged = configparser.RawConfigParser()
     routes: list[CredentialRoute] = []
     for section in parser.sections():
-        for key in _PIP_INDEX_KEYS:
-            if not parser.has_option(section, key):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", section):
+            raise BuildEnvError("Invalid pip configuration section")
+        staged.add_section(section)
+        for key, value in parser.items(section):
+            if key == "proxy":
+                logger.warning("omitting host pip proxy in favor of the sandbox proxy")
                 continue
-            urls = parser.get(section, key).split()
-            for url in urls:
-                route = _index_route(url, "pip")
+            if key in _PIP_OPTIONS and re.fullmatch(r"[\w\s.,:*+-]+", value):
+                staged.set(section, key, value)
+                continue
+            if key not in ("index-url", "extra-index-url", "find-links"):
+                continue
+            clean: list[str] = []
+            for url in value.split():
+                if key == "find-links" and "://" not in url and "@" not in url:
+                    clean.append(url)  # local directory or file
+                    continue
+                route = _index_route(url, "pip", find_links=key == "find-links")
                 if route is not None:
                     routes.append(route)
-            parser.set(section, key, "\n".join(strip_userinfo(url) for url in urls))
+                clean.append(strip_userinfo(url))
+            staged.set(section, key, "\n".join(clean))
     out = io.StringIO()
-    parser.write(out)
+    staged.write(out)
     return tuple(routes), out.getvalue()
 
 
@@ -211,7 +294,7 @@ def _text(element: ET.Element, name: str) -> str | None:
 
 
 def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
-    """Basic routes for each plaintext ``<server>`` whose id names a mirror or repository URL.
+    """Basic routes for matching plaintext servers or credentials in a repository URL.
 
     URLs come from ``mirrors/mirror`` and each profile's ``repositories/repository`` and
     ``pluginRepositories/pluginRepository``. A server with an encrypted (``{...}``) or
@@ -223,7 +306,7 @@ def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
     def collect(entries: Iterable[ET.Element]) -> None:
         for entry in entries:
             sid, url = (_text(entry, "id") or "").strip(), (_text(entry, "url") or "").strip()
-            if sid and url:
+            if url:
                 urls.setdefault(sid, []).append(url)
 
     for mirrors in _children(root, "mirrors"):
@@ -238,9 +321,13 @@ def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
                     collect(_children(repos, item))
 
     routes: list[CredentialRoute] = []
+    server_ids: set[str] = set()
     for servers in _children(root, "servers"):
         for server in _children(servers, "server"):
             sid = (_text(server, "id") or "").strip()
+            if not sid:
+                continue
+            server_ids.add(sid)
             user, password = _text(server, "username"), _text(server, "password")
             if user is None and password is None:
                 continue
@@ -255,13 +342,17 @@ def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
                 )
                 continue
             for url in urls.get(sid, ()):
-                parts = urlsplit(url)
+                parts = _registry_parts(url)
                 host = parts.netloc.rpartition("@")[2]
                 if host:
                     value = _basic(user or "", password or "")
                     routes.append(
                         CredentialRoute("maven", host, parts.path.rstrip("/"), "basic", value)
                     )
+    # An explicit server always wins over an embedded credential for the same repository.
+    for sid, entries in urls.items():
+        if sid not in server_ids:
+            routes.extend(parse_index_urls(entries, ecosystem="maven"))
     return tuple(routes)
 
 

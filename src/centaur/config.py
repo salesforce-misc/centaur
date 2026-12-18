@@ -932,8 +932,9 @@ class BuildenvConfig(BaseModel):
     All optional; unset means each tool's PUBLIC default (pypi.org for uv/pip, registry.npmjs.org
     for npm), the out-of-box behavior. Point these at an internal mirror if you run one (and allow
     its host in ``[sandbox.implement].egress_allow``). Userinfo in these URLs is treated as a
-    credential: the parent turns it into a proxy credential route (GET/HEAD on the repository path)
-    and strips it from the URLs the turn sees, the same as userinfo in the host ``pip.conf``.
+    credential. For literal HTTPS URLs the parent creates a Basic auth route for GET and HEAD on
+    the registry path. The turn sees the URL without userinfo. Query strings, fragments and
+    interpolated registry URLs are unsupported.
     Consumed by ``sandbox/buildenv/indexes.py`` and ``sandbox/buildenv/credentials.py``.
 
     Capability-honest per toolchain (no knob a tool cannot use): uv and pip take a primary index

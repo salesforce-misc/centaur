@@ -7,6 +7,7 @@ host ``settings-security.xml`` (master key) is never staged.
 
 from __future__ import annotations
 
+import base64
 import os
 import stat
 import xml.etree.ElementTree as ET
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from centaur.sandbox.buildenv import BuildEnvError, maven
+from centaur.sandbox.buildenv import BuildEnvError, credentials, maven
 
 FILE_LOCK = "-Daether.syncContext.named.factory=file-lock"
 
@@ -116,6 +117,49 @@ def test_stage_maven_settings_drops_every_server_credential_form(
     for secret in ("{COQLCE6DU6GtcS5P=}", "${env.MVN_PASS}", "plain-pw", "hdr-SECRET"):
         assert secret not in body
     assert not _elements(ET.fromstring(body), "server")
+
+
+def test_stage_maven_profiles_and_mirrors_keep_only_resolution_settings(
+    tmp_path: Path, scratch: Path, fake_proxy: Any
+) -> None:
+    host = _write(
+        tmp_path,
+        """<settings>
+      <servers><server><id>mirror</id><username>u</username><password>SERVER</password>
+      </server></servers>
+      <mirrors><mirror><id>mirror</id><mirrorOf>*</mirrorOf>
+        <url>https://x:INLINE@repo.example/m2/</url></mirror></mirrors>
+      <profiles><profile secret="SECRET"><id>corp</id>
+        <activation><activeByDefault>true</activeByDefault></activation>
+        <properties><arbitrary>SECRET</arbitrary><maven.compiler.release>17</maven.compiler.release>
+        </properties>
+        <pluginRepositories><pluginRepository><id>plugins</id>
+          <url>https://u:PLUGIN@plugins.example/group</url>
+          <snapshots><enabled>false</enabled></snapshots>
+        </pluginRepository></pluginRepositories>
+      </profile><profile><id>inactive</id><properties><password>SECRET</password></properties>
+      </profile></profiles>
+    </settings>""",
+    )
+    routes = credentials.parse_maven_servers(ET.parse(host).getroot())
+    assert [(r.host, r.path_prefix, base64.b64decode(r.value)) for r in routes] == [
+        ("repo.example", "/m2", b"u:SERVER"),
+        ("plugins.example", "/group", b"u:PLUGIN"),
+    ]
+    path = maven._stage_maven_settings(scratch, fake_proxy(token="SESSION"), host_settings=host)
+    body = path.read_text()
+    assert all(marker not in body for marker in ("SECRET", "SERVER", "INLINE", "PLUGIN"))
+    root = ET.fromstring(body)
+    assert root.findtext("mirrors/mirror/url") == "https://repo.example/m2/"
+    assert root.findtext("proxies/proxy/password") == "SESSION"
+    profile = root.find("profiles/profile")
+    assert profile is not None
+    assert profile.findtext("activation/activeByDefault") == "true"
+    assert profile.findtext("properties/maven.compiler.release") == "17"
+    assert profile.findtext("pluginRepositories/pluginRepository/snapshots/enabled") == "false"
+    assert profile.findtext("pluginRepositories/pluginRepository/url") == (
+        "https://plugins.example/group"
+    )
 
 
 def test_stage_maven_settings_without_host_file_writes_only_proxies(

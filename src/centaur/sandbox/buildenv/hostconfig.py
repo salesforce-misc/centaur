@@ -65,11 +65,13 @@ def locate_host_config(
 ) -> Path | None:
     """Locate a host build-config file in the PARENT's env (which has the real ``$HOME``).
 
-    ``override_var`` (when set in ``env`` and naming an existing file) wins; else the first existing
-    ``$HOME/<rel>`` of ``default_rels``; else ``None`` — absence is skipped cleanly, never staged.
+    An override naming the null device disables discovery. Otherwise prefer an existing override
+    file, then the first existing ``$HOME/<rel>`` of ``default_rels``. Missing configs are skipped.
     """
     if override_var:
         override = env.get(override_var)
+        if override == os.devnull:
+            return None
         if override and Path(override).is_file():
             return Path(override)
     home = env.get("HOME")
@@ -83,7 +85,7 @@ def locate_host_config(
 
 
 def _write_private(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` created mode 0600 (it may hold a reused credential)."""
+    """Write ``data`` to ``path`` created mode 0600."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)

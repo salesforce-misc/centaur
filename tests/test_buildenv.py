@@ -9,6 +9,7 @@ network, no real ``java_home``/``keytool``.
 from __future__ import annotations
 
 import ast
+import base64
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -61,7 +62,7 @@ def test_public_api_is_exactly_the_six_names() -> None:
         assert hasattr(buildenv, name), name
 
 
-def test_proxy_routing_vars_route_through_the_proxy_without_its_token() -> None:
+def test_proxy_routing_vars_omit_the_separate_token_variable() -> None:
     assert isinstance(buildenv._PROXY_ROUTING_VARS, frozenset)
     assert "NONO_PROXY_TOKEN" not in buildenv._PROXY_ROUTING_VARS
     assert {"HTTP_PROXY", "HTTPS_PROXY"} <= buildenv._PROXY_ROUTING_VARS
@@ -647,14 +648,20 @@ _PIP_SECRET = "pip-SECRET-pw"
 _IDX_SECRET = "idx-SECRET-pw"
 
 
-def _cred_settings(tmp_path: Path, *, egress: list[str], pypi_index: str | None = None) -> Settings:
+def _cred_settings(
+    tmp_path: Path,
+    *,
+    egress: list[str],
+    pypi_index: str | None = None,
+    npm_registry: str | None = None,
+) -> Settings:
     from centaur.config import BuildenvConfig, SandboxConfig, SandboxProfileConfig
 
     server = ServerSettings(
         llm=LLMConfig(),
         state_dir=str(tmp_path / "state"),
         sandbox=SandboxConfig(implement=SandboxProfileConfig(egress_allow=egress)),
-        buildenv=BuildenvConfig(pypi_index=pypi_index),
+        buildenv=BuildenvConfig(pypi_index=pypi_index, npm_registry=npm_registry),
     )
     return Settings(path=tmp_path / "config.toml", server=server)
 
@@ -751,3 +758,25 @@ def test_prepare_build_credentials_includes_buildenv_index_userinfo(
     wt.mkdir()
     (wt / "pyproject.toml").write_text("")
     assert _routes(settings, wt) == [("pip", "idx.example", "/pypi")]
+
+
+def test_configured_npm_credentials_override_the_same_host_and_prefix(
+    tmp_path: Path, isolated_home: Path
+) -> None:
+    (isolated_home / ".npmrc").write_text("//reg.example/npm/simple/:_authToken=OLD\n")
+    settings = _cred_settings(
+        tmp_path, egress=["reg.example"], npm_registry="https://u:NEW@reg.example/npm/simple/"
+    )
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "package.json").touch()
+    [route] = buildenv.prepare_build_credentials(
+        settings, wt, settings.sandbox.resolve("implement")
+    )
+    assert (route.ecosystem, route.host, route.path_prefix, route.kind) == (
+        "npm",
+        "reg.example",
+        "/npm/simple",
+        "basic",
+    )
+    assert base64.b64decode(route.value) == b"u:NEW"

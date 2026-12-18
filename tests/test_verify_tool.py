@@ -292,3 +292,62 @@ async def test_verify_with_no_profiles_opens_the_session_without_an_identity(
     await verify_tool.centaur_verify(task_id="task-1", pr_url=PR_URL)
     assert pr_identities == [None]
     assert fake_open.identities == [None]
+
+
+@pytest.mark.parametrize("profile", [True, False])
+async def test_verify_refuses_cross_host_pr_before_mirror_or_credentials(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, profile: bool
+) -> None:
+    from centaur.config import IdentityProfile
+
+    if profile:
+        settings.server.identities["first.invalid"] = IdentityProfile(gh_token_command="unused")
+    monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "inherited")
+    state.put_manifest(
+        settings.state_db,
+        state.Manifest(task_id="task-1", target_repo="https://first.invalid/org/repo"),
+    )
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("lookup must stop before Git, gh or token resolution")
+
+    monkeypatch.setattr(workspace, "sync_mirror", forbidden)
+    monkeypatch.setattr(workspace, "run_secret_command", forbidden)
+    monkeypatch.setattr(workspace, "_gh", forbidden)
+    with pytest.raises(ValueError, match="pr_url"):
+        await verify_tool.centaur_verify(
+            task_id="task-1", pr_url="https://second.invalid/parent/repo/pull/7"
+        )
+
+
+@pytest.mark.parametrize("pinned", ["", "other.invalid", "GHES.invalid"])
+async def test_verify_without_a_manifest_scopes_inherited_enterprise_tokens(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_open: FakeOpen,
+    flow: list[tuple[Any, workspace.WorkSession]],
+    pinned: str,
+) -> None:
+    monkeypatch.setenv("GH_HOST", pinned)
+    monkeypatch.setenv("GH_REPO", "elsewhere.invalid/foo/bar")
+    tokens = ("GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+    for key in tokens:
+        monkeypatch.setenv(key, "inherited")
+    monkeypatch.setattr(workspace, "_ssh_hostname", lambda host: host)
+    monkeypatch.setattr(workspace, "sync_mirror", lambda *a, **kw: settings.repos_dir)
+    observed: list[dict[str, str]] = []
+
+    def fake_gh(cmd: list[str], **kwargs: Any) -> Any:
+        assert cmd[:3] == ["gh", "pr", "view"]
+        observed.append(kwargs["env"])
+        data = '{"number":7,"headRefName":"feature","baseRefName":"main"}'
+        return workspace.subprocess.CompletedProcess(cmd, 0, stdout=data)
+
+    monkeypatch.setattr(workspace.subprocess, "run", fake_gh)
+    await verify_tool.centaur_verify(
+        task_id="task-1", pr_url="https://ghes.invalid/org/repo/pull/7"
+    )
+    [env] = observed
+    assert "GH_REPO" not in env
+    for key in tokens:
+        assert env.get(key) == ("inherited" if pinned.lower() == "ghes.invalid" else None)

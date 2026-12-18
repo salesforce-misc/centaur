@@ -92,7 +92,7 @@ def fake_exec(monkeypatch: pytest.MonkeyPatch, fake_proxy: Any) -> dict[str, Any
     return seen
 
 
-def test_run_stages_maven_settings_and_keeps_secrets_out_of_shell_env(
+def test_run_stages_maven_settings_and_keeps_host_secrets_out_of_shell_env(
     tmp_path: Path,
     deps_root: Path,
     scratch: Path,
@@ -123,10 +123,10 @@ def test_run_stages_maven_settings_and_keeps_secrets_out_of_shell_env(
     assert fake_proxy.token in settings_body
     assert host_settings.password not in settings_body
 
-    # input.json's _shell_env holds NEITHER secret (the credential lives only in the scratch file,
-    # never in the payload or a shell env value), and points Maven at the scratch settings.
+    # The fake proxy has no token in its URLs. Real routing URLs carry the local session token.
     job = json.loads(fake_exec["files"]["input.json"][0])
     shell_env = job["_shell_env"]
+    assert "NONO_PROXY_TOKEN" not in shell_env
     assert fake_proxy.token not in json.dumps(job)
     assert host_settings.password not in json.dumps(job)
     assert f"-s {scratch / 'settings.xml'}" in shell_env["MAVEN_ARGS"]
@@ -136,12 +136,12 @@ def test_run_stages_maven_settings_and_keeps_secrets_out_of_shell_env(
     proc_env = fake_exec["env"]
     for key, value in shell_env.items():
         assert proc_env[key] == value, key
-    # Neither secret reaches ANY shell-safe or build env var (only the scratch file / confined set).
+    # Neither value belongs in the Maven arguments or Java tool options.
     for var in ("MAVEN_ARGS", "JAVA_TOOL_OPTIONS"):
         assert fake_proxy.token not in proc_env.get(var, "")
     assert not any(host_settings.password in v for v in proc_env.values())
 
-    # A direct resolve_shell_env call carries neither secret either.
+    # The same fake proxy gives the same result when resolving the environment directly.
     direct = buildenv.resolve_shell_env(
         scratch, fake_proxy(), deps_root=deps_root, maven_settings=scratch / "settings.xml"
     )
@@ -751,19 +751,34 @@ def test_a_new_intercept_ca_gets_a_new_truststore(
     assert stores[0] != stores[1]
 
 
+@pytest.mark.parametrize("routes_enabled", [True, False])
 def test_no_credential_value_reaches_payload_env_or_scratch(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     state_dir: Path,
     repo_deps: Path,
     state_scratch: Path,
     maven_worktree: Path,
     host_settings: Any,
     intercepting: dict[str, Any],
+    routes_enabled: bool,
 ) -> None:
+    # Keep both variants independent of the local JDK and host CA bundle.
+    monkeypatch.setattr(runner, "ensure_jdk_truststore", lambda *args: None)
     npmrc = tmp_path / "host.npmrc"
-    npmrc.write_text(f"//reg.example/npm/group/:_authToken={_NPM_VALUE}\n")
+    npmrc.write_text(f"//reg.example/npm/group/:_authToken={_NPM_VALUE}\nkey=KEY-SECRET\n")
     pipconf = tmp_path / "host-pip.conf"
-    pipconf.write_text("[global]\nindex-url = https://u:pip-ROUTE-SECRET@nx.example/pypi/simple\n")
+    pipconf.write_text(
+        "[global]\nindex-url = https://u:pip-ROUTE-SECRET@nx.example/pypi/simple\n"
+        "proxy = https://u:PROXY-SECRET@forward.example/\n"
+        "extra_index_url = https://u:OTHER-SECRET@nx.example/extra/\n"
+    )
+    host_maven = host_settings.write(tmp_path / "home")
+    host_maven.write_text(
+        host_settings.xml.replace(
+            "https://repo.example.com/", "https://u:MIRROR-SECRET@repo.example.com/"
+        )
+    )
     wt = maven_worktree
     turn = _turn(
         read_roots=(wt,),
@@ -771,10 +786,15 @@ def test_no_credential_value_reaches_payload_env_or_scratch(
         target_worktree=wt,
         deps_root=repo_deps,
         maven_build=True,
-        host_maven_settings=host_settings.write(tmp_path / "home"),
+        host_maven_settings=host_maven,
         host_configs=(("npm", npmrc), ("pip", pipconf)),
+        package_indexes=PackageIndexes(npm_registry="https://u:URL-SECRET@reg.example/npm/group/"),
     )
-    r = _route_runner(state_dir)
+    r = (
+        _route_runner(state_dir)
+        if routes_enabled
+        else AgentTurnRunner("gw.example", build_state_dir=state_dir)
+    )
     try:
         r.run(turn, {"stage": "implement"}, scratch=state_scratch)
     finally:
@@ -784,8 +804,14 @@ def test_no_credential_value_reaches_payload_env_or_scratch(
         _MVN_VALUE,
         "mvn-ROUTE-SECRET",
         "pip-ROUTE-SECRET",
+        "KEY-SECRET",
+        "PROXY-SECRET",
+        "OTHER-SECRET",
+        "MIRROR-SECRET",
+        "URL-SECRET",
         host_settings.password,
     )
+    assert intercepting["env"]["npm_config_registry"] == "https://reg.example/npm/group/"
     left = {p.name: p.read_text() for p in state_scratch.rglob("*") if p.is_file()}
     for secret in secrets:
         assert not any(secret in body for body in intercepting["files"].values()), secret

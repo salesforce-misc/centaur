@@ -45,20 +45,17 @@ gitlink in the parent's own index and HEAD tree, and a gitlink the HEAD tree lac
 refused before commit. Only parent-owned state decides any of this, so no child process racing the
 parent (one that outlived its turn) can change it.
 
-**The land handoff** (:func:`push_session_branch`) goes session → mirror → origin: the session
-branch is fetched from the parent-owned git dir into a private ``refs/centaur/sessions/<branch>``
-ref of the mirror, pushed from the parent-owned mirror to ``origin/<branch>``, and the private ref
-is deleted. PRs are opened from
-the mirror with an explicit ``--head`` (:func:`open_pull_request`) — against a fork's parent with a
-cross-fork ``<owner>:<branch>`` head when :func:`resolve_pr_target` infers (or the manifest's
-``pr_base_repo`` override names) one, else within ``origin``.
-Every ``gh`` call goes through :func:`_gh` with :func:`_gh_env` (``GH_CONFIG_DIR`` pinned).
+**The land handoff** (:func:`push_session_branch`) fetches the task branch from the parent-owned
+git dir into a private ``refs/centaur/sessions/<branch>`` ref of the mirror. The mirror pushes
+the verified commit to ``origin/<branch>`` and removes the private ref. :func:`resolve_pr_target`
+selects the origin or a same-host parent before the push. :func:`open_pull_request` opens the PR
+with an explicit head, qualified as ``<owner>:<branch>`` for a fork.
 
 **Identity profiles.** A task resolves at most one :class:`Identity` from its ``target_repo``
 (:func:`resolve_identity`) or a PR URL (:func:`pr_url_identity`), and passes it explicitly to the
 three chokepoints: :func:`_gh` (``GH_TOKEN`` from the profile's token command, per call),
-:func:`_remote_git` (``GIT_SSH_COMMAND``) and :func:`commit_all` (``-c user.*``). With no identity
-every call runs exactly as it would without profiles.
+:func:`_remote_git` (``GIT_SSH_COMMAND``) and :func:`commit_all` (``-c user.*``). All gh calls
+scope inherited enterprise tokens to the host named by ``GH_HOST``, even without a profile.
 
 **Remotes, branches and PR URLs are untrusted input.** :func:`validate_remote`,
 :func:`validate_branch` and :func:`validate_pr_url` check them at the tool boundary and again at
@@ -87,7 +84,7 @@ from pathlib import Path
 
 from centaur import state
 from centaur.config import IdentityProfile, run_secret_command
-from centaur.plans import branch_name
+from centaur.plans import branch_name, validate_task_id
 from centaur.state import Manifest
 
 _NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -127,6 +124,7 @@ def repo_name(remote: str) -> str:
 
     Handles ``scheme://host/org/repo``, ``host/org/repo``, and scp-style ``git@host:org/repo``.
     Uses the last two path segments (org and repo) joined by ``__``, or the single segment.
+    This stays readable for old manifests. Validate the result before using it for storage.
     """
     trimmed = remote.strip().removesuffix(".git").rstrip("/")
     without_scheme = re.sub(r"^[a-z]+://", "", trimmed).replace(":", "/")
@@ -134,6 +132,28 @@ def repo_name(remote: str) -> str:
     tail = parts[-2:] if len(parts) >= 2 else parts
     safe = "__".join(_NAME.sub("_", segment).strip("_") for segment in tail).strip("_")
     return safe or "repo"
+
+
+def _validate_repo_key(key: str, *, field: str = "repo_key") -> None:
+    if not key or key in (".", "..") or _NAME.search(key):
+        raise ValueError(f"{field} must identify a single safe repository directory")
+
+
+def _storage_path(root: Path, repo_key: str, task_id: str | None = None) -> Path:
+    """A mirror or checkout below its storage root, including for pre-existing manifests.
+
+    The configured state directory may itself be a symlink. The storage root immediately
+    below it and each subsequent component must stay in that directory.
+    """
+    _validate_repo_key(repo_key)
+    path = root / repo_key
+    if root.is_symlink() or path.is_symlink():
+        raise GitError("refusing a symlink in the repository storage path")
+    if task_id is not None:
+        path /= validate_task_id(task_id)
+        if path.is_symlink():
+            raise GitError("refusing a symlink in the task storage path")
+    return path
 
 
 def _canonical_remote(remote: str) -> str:
@@ -176,8 +196,9 @@ def validate_remote(value: str, *, field: str = "remote") -> str:
     SSH config alias), ``https://host[:port]/path`` with no userinfo, ``file:///abs/path`` and an
     absolute local path. Rejected: an empty value, whitespace or control characters, a leading
     ``-`` in the value, user, host or any path segment (so git cannot parse it as an option), a
-    ``<transport>::`` remote helper, any other scheme, and userinfo carrying a credential. The error
-    names ``field`` and the rule broken but never echoes the value, so no token leaks into a log.
+    ``<transport>::`` remote helper, any other scheme, a derived repository key of ``.`` or ``..``,
+    and userinfo carrying a credential. The error names ``field`` and the rule broken but never
+    echoes the value, so no token leaks into a log.
     """
     value = value.strip()
 
@@ -227,6 +248,7 @@ def validate_remote(value: str, *, field: str = "remote") -> str:
         raise reject("is not a supported remote form")
     if any(segment.startswith("-") for segment in path.split("/")):
         raise reject("must not have a path segment starting with '-'")
+    _validate_repo_key(repo_name(value), field=field)
     return value
 
 
@@ -264,6 +286,13 @@ def validate_pr_url(value: str) -> str:
     if not _PR_URL.fullmatch(value):
         raise ValueError("pr_url must be https://<host>/<owner>/<repo>/pull/<number>")
     return value
+
+
+def pr_url_host(pr_url: str) -> str:
+    """The lowercase hostname in a validated pull request URL."""
+    match = _PR_URL.fullmatch(validate_pr_url(pr_url))
+    assert match is not None
+    return match[1].lower()
 
 
 def remote_from_pr_url(pr_url: str) -> str:
@@ -390,6 +419,27 @@ def _ssh_hostname(alias: str) -> str:
                 return value.strip()
     _log.info("ssh -G %s gave no hostname; matching identities on the alias", alias)
     return alias
+
+
+def _github_host(remote: str) -> str:
+    """The GitHub API host for a clone URL, resolving SSH aliases. Local repos have no host."""
+    parts = _remote_host_owner(remote)
+    if parts is None:
+        return ""
+    host, _, over_ssh = parts
+    if over_ssh:
+        host = _ssh_hostname(host)
+    if not _HOST.fullmatch(host):
+        raise ValueError("invalid GitHub hostname")
+    return host.lower()
+
+
+def validate_pr_base_repo(target_repo: str, pr_base_repo: str) -> str:
+    """Require the validated clone URLs to share a host. Return the canonical host for gh."""
+    host = _github_host(target_repo)
+    if _github_host(pr_base_repo) != host:
+        raise ValueError("pr_base_repo must use the same GitHub host as target_repo")
+    return host
 
 
 def _lookup_identity(
@@ -645,7 +695,7 @@ class _GhFailed(GitError):
         self.detail = detail
 
 
-def _gh_env(identity: Identity | None = None) -> dict[str, str]:
+def _gh_env(identity: Identity | None = None, *, host: str = "") -> dict[str, str]:
     """The process environment with ``GH_CONFIG_DIR`` always pinned, for every ``gh`` call.
 
     ``gh`` reads its hosts/auth config from ``$GH_CONFIG_DIR``, else ``$XDG_CONFIG_HOME/gh``, else
@@ -655,10 +705,17 @@ def _gh_env(identity: Identity | None = None) -> dict[str, str]:
     otherwise it is pinned to ``$XDG_CONFIG_HOME/gh`` when that dir already holds a ``hosts.yml``
     (an operator who deliberately keeps gh there), else to the operator's ``~/.config/gh``.
 
-    With an ``identity`` whose profile sets ``gh_token_command``, the token is applied on top
-    (:meth:`Identity.gh_env`), overriding an inherited token for this call only.
+    Inherited enterprise tokens are global to gh. Only pass them to the host explicitly named by
+    GH_HOST. Profile credentials are applied after checking the destination.
     """
     env = dict(os.environ)
+    env.pop("GH_REPO", None)
+    if not host or env.get("GH_HOST", "").lower() != host:
+        env.pop("GH_HOST", None)
+        env.pop("GH_ENTERPRISE_TOKEN", None)
+        env.pop("GITHUB_ENTERPRISE_TOKEN", None)
+    if identity and host and identity.host != host:
+        raise ValueError("GitHub destination does not match the identity host")
     if not env.get("GH_CONFIG_DIR"):
         xdg = env.get("XDG_CONFIG_HOME")
         if xdg and (Path(xdg) / "gh" / "hosts.yml").is_file():
@@ -668,13 +725,17 @@ def _gh_env(identity: Identity | None = None) -> dict[str, str]:
     return env if identity is None else identity.gh_env(env)
 
 
-def _gh(*args: str, cwd: Path | None = None, identity: Identity | None = None) -> str:
+def _gh(
+    *args: str, cwd: Path | None = None, identity: Identity | None = None, host: str = ""
+) -> str:
     """Run a ``gh`` command with :func:`_gh_env`, reusing the host's GitHub auth.
 
     The single ``gh`` subprocess sink in this module. ``identity`` (the task's profile) supplies
     the token when it sets one. Raises :class:`GitError` on failure.
     """
-    env = _gh_env(identity)
+    if identity and not host:
+        raise ValueError("cannot apply a GitHub profile without an explicit destination")
+    env = _gh_env(identity, host=host)
     try:
         completed = subprocess.run(
             ["gh", *args],
@@ -723,10 +784,11 @@ def _repo_parts(remote: str) -> tuple[str, str, str]:
     return host, owner, repo
 
 
-def gh_repo_slug(remote: str) -> str:
+def gh_repo_slug(remote: str, *, host: str = "") -> str:
     """The ``HOST/OWNER/REPO`` form ``gh --repo`` takes, from a clone URL (not ``repo_name``'s
-    sanitized ``owner__repo`` directory key)."""
-    return "/".join(_repo_parts(remote))
+    sanitized ``owner__repo`` directory key). Use the resolved API host for SSH aliases."""
+    git_host, owner, repo = _repo_parts(remote)
+    return f"{host or git_host}/{owner}/{repo}"
 
 
 PR_BASE_ORIGIN = "origin"
@@ -742,31 +804,39 @@ class PrTarget:
     resolve its default branch when no ``target_branch`` is pinned). ``owner_is_org`` is True when
     the fork owner is a GitHub organization: ``gh pr create --head <org>:<branch>`` is rejected by
     gh (cli/cli#10093), so :func:`open_pull_request` creates such a PR via the REST API instead,
-    which accepts an org-qualified head.
+    which accepts an org-qualified head. For within-origin PRs ``origin_repo`` pins the canonical
+    destination for gh while keeping the head unqualified.
     """
 
     repo: str = ""
     owner: str = ""
     parent_remote: str = ""
     owner_is_org: bool = False
+    origin_repo: str = ""
+
+    @property
+    def host(self) -> str:
+        """The explicit gh destination, empty for local mirrors."""
+        return (self.repo or self.origin_repo).partition("/")[0].lower()
 
     def head(self, branch: str) -> str:
         """``<owner>:<branch>`` against a parent, else the bare ``<branch>``."""
         return f"{self.owner}:{branch}" if self.repo else branch
 
     def repo_args(self) -> tuple[str, ...]:
-        """``("--repo", <parent slug>)`` against a parent, else nothing (gh uses the mirror)."""
-        return ("--repo", self.repo) if self.repo else ()
+        """Pin gh to the selected parent or origin, including when Git uses an SSH alias."""
+        slug = self.repo or self.origin_repo
+        return ("--repo", slug) if slug else ()
 
 
 def resolve_pr_target(
     target_repo: str, *, override: str = "", identity: Identity | None = None
 ) -> PrTarget:
-    """Resolve where land opens the PR for a branch pushed to ``target_repo``. Never raises.
+    """Resolve the PR destination before land commits or pushes to ``target_repo``.
 
     * ``override == PR_BASE_ORIGIN`` (``"origin"``): stay within origin; no ``gh`` call.
     * ``override`` is a clone URL: that repo is the base (``--repo`` its slug, head
-      ``<target-owner>:<branch>``); no ``gh`` call. An override naming ``target_repo`` itself is
+      ``<target-owner>:<branch>``). An override naming ``target_repo`` itself is
       within origin. The fork owner's organization-ness is still probed (one ``gh repo view``) so
       :func:`open_pull_request` picks the right create path for an org-owned fork; a probe failure
       leaves ``owner_is_org`` False (the common user-fork case).
@@ -774,33 +844,46 @@ def resolve_pr_target(
       a fork targets its immediate parent (same host as ``target_repo``), and ``isInOrganization``
       marks an org-owned fork.
 
-    A non-fork, an unparseable URL, an override :func:`validate_remote` rejects, or any ``gh``
-    failure / unexpected output falls back to the within-origin :class:`PrTarget`, so fork
-    detection can never fail land. Every ``gh`` call runs as ``identity`` (the task's profile).
+    A host mismatch is fatal, including on a previously persisted manifest. A non-fork or a
+    failed fork probe uses the origin. Every ``gh`` call runs as the task's profile.
     """
     override = override.strip()
-    if override == PR_BASE_ORIGIN:
-        return PrTarget()
-    try:
-        host, owner, _ = _repo_parts(target_repo)
-        if override:
+    if override and override != PR_BASE_ORIGIN:
+        try:
             override = validate_remote(override, field="pr_base_repo")
+        except ValueError:
+            override = PR_BASE_ORIGIN
+    host = (
+        validate_pr_base_repo(target_repo, override)
+        if override and override != PR_BASE_ORIGIN
+        else _github_host(target_repo)
+    )
+    if not host:
+        return PrTarget()  # Local Git paths cannot name a GitHub repository.
+    if identity and identity.host != host:
+        raise ValueError("target_repo does not match the identity host")
+    git_host, owner, repo = _repo_parts(target_repo)
+    origin = PrTarget(origin_repo=f"{host}/{owner}/{repo}")
+    if override == PR_BASE_ORIGIN:
+        return origin
+    try:
+        if override:
             if repo_name(override) == repo_name(target_repo):
-                return PrTarget()
+                return origin
             return PrTarget(
-                repo=gh_repo_slug(override),
+                repo=gh_repo_slug(override, host=host),
                 owner=owner,
                 parent_remote=override,
-                owner_is_org=_owner_is_org(target_repo, identity=identity),
+                owner_is_org=_owner_is_org(origin, identity=identity),
             )
         fields = "isFork,parent,isInOrganization"
         view = json.loads(
-            _gh("repo", "view", gh_repo_slug(target_repo), "--json", fields, identity=identity)
+            _gh("repo", "view", origin.origin_repo, "--json", fields, identity=identity, host=host)
         )
         parent = view.get("parent") if view.get("isFork") is True else None
         if not parent:
             _log.info("%s is not a fork; the PR is opened within origin", target_repo)
-            return PrTarget()
+            return origin
         login, name = parent["owner"]["login"], parent["name"]
         if not (isinstance(login, str) and isinstance(name, str) and login and name):
             raise ValueError(f"unexpected gh repo view parent: {parent!r}")
@@ -809,17 +892,17 @@ def resolve_pr_target(
         _log.info(
             "fork detection for %s failed (%s); the PR is opened within origin", target_repo, exc
         )
-        return PrTarget()
+        return origin
     return PrTarget(
         repo=f"{host}/{login}/{name}",
         owner=owner,
-        parent_remote=f"git@{host}:{login}/{name}.git",
+        parent_remote=f"git@{git_host}:{login}/{name}.git",
         owner_is_org=owner_is_org,
     )
 
 
-def _owner_is_org(remote: str, *, identity: Identity | None = None) -> bool:
-    """Whether ``remote``'s owner is a GitHub organization (one ``gh repo view``; False on error).
+def _owner_is_org(origin: PrTarget, *, identity: Identity | None = None) -> bool:
+    """Whether the origin's owner is a GitHub organization (one ``gh repo view``, False on error).
 
     Used only to choose :func:`open_pull_request`'s create path for an override-set fork target: an
     org-owned fork needs the REST create path (``gh pr create --head <org>:<branch>`` is rejected).
@@ -830,15 +913,18 @@ def _owner_is_org(remote: str, *, identity: Identity | None = None) -> bool:
             _gh(
                 "repo",
                 "view",
-                gh_repo_slug(remote),
+                origin.origin_repo,
                 "--json",
                 "isInOrganization",
                 identity=identity,
+                host=origin.host,
             )
         )
         return bool(view.get("isInOrganization") is True)
     except (GitError, ValueError, KeyError, TypeError) as exc:
-        _log.info("org-owner probe for %s failed (%s); assuming a user fork", remote, exc)
+        _log.info(
+            "org-owner probe for %s failed (%s), assuming a user fork", origin.origin_repo, exc
+        )
         return False
 
 
@@ -993,7 +1079,7 @@ def sync_mirror(
     if base:
         base = validate_branch(base, field="base")
     name = repo_name(remote)
-    mirror = repos_dir / name
+    mirror = _storage_path(repos_dir, name)
     with _repo_lock(locks_dir, name):
         if (mirror / ".git").is_dir():
             # repo_name() keys the mirror by the last two path segments (org/repo), so distinct
@@ -1049,7 +1135,7 @@ def create_worktree(
         remote, repos_dir=repos_dir, locks_dir=locks_dir, base=base, identity=identity
     )
     name = repo_name(remote)
-    path = worktrees_dir / name / uuid.uuid4().hex
+    path = _storage_path(worktrees_dir, name, uuid.uuid4().hex)
     source_ref = base or _default_branch(mirror)
     with _repo_lock(locks_dir, name):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1066,7 +1152,7 @@ def remove_worktree(worktree: Worktree) -> None:
     directory is harmless (the next run uses a fresh uuid path), so cleanup failure is non-fatal —
     worst case a stale directory lingers until manually removed.
     """
-    shutil.rmtree(worktree.path, ignore_errors=True)
+    remove_session_dir(worktree.path)
 
 
 @dataclass
@@ -1096,12 +1182,33 @@ class WorkSession:
 
 def session_worktree_path(worktrees_dir: Path, repo_key: str, task_id: str) -> Path:
     """Stable per-``(repo, task_id)`` checkout path (no uuid): one session per pair."""
-    return worktrees_dir / repo_key / task_id
+    return _storage_path(worktrees_dir, repo_key, task_id)
 
 
 def session_git_dir(gitdirs_dir: Path, repo_key: str, task_id: str) -> Path:
     """The session's parent-owned git dir, outside every sandbox write grant."""
-    return gitdirs_dir / repo_key / task_id
+    return _storage_path(gitdirs_dir, repo_key, task_id)
+
+
+def remove_session_dir(path: Path, *, best_effort: bool = True) -> None:
+    """Remove one validated checkout or git directory without following a swapped symlink.
+
+    Open the storage root and repo directory with O_NOFOLLOW. The descriptor pins the repo
+    directory while rmtree checks and removes the final component.
+    """
+    _validate_repo_key(path.parent.name)
+    validate_task_id(path.name)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        with contextlib.ExitStack() as stack:
+            root = os.open(path.parent.parent, flags)
+            stack.callback(os.close, root)
+            repo = os.open(path.parent.name, flags, dir_fd=root)
+            stack.callback(os.close, repo)
+            shutil.rmtree(path.name, dir_fd=repo)
+    except OSError:
+        if not best_effort:
+            raise
 
 
 def open_work_session(
@@ -1126,8 +1233,7 @@ def open_work_session(
     * **Reuse** — if the stable checkout and its parent-owned git dir (:func:`session_git_dir`)
       both exist, use them AS-IS (committed + dirty state). The layout is decided from the git dir
       alone: whatever the worktree's ``.git`` is now (a gitfile, a child-made directory, nothing)
-      is ignored, and HEAD is read from the parent-owned git dir. This is the end-to-end-local
-      carrier.
+      is ignored. The parent-owned HEAD must still point to the task branch.
     * **Old layout** — a checkout without a parent-owned git dir (an in-tree ``.git`` directory or
       a leftover gitfile) is refused with :class:`GitError` telling the operator to remove it; it
       is reconstructed from ``origin/<branch>`` on the next run. There is no conversion.
@@ -1160,7 +1266,7 @@ def open_work_session(
         # Reuse the existing local checkout as-is; the parent-owned git dir carries HEAD.
         mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, identity=identity)
         worktree = Worktree(repo=name, mirror=mirror, path=path, branch=branch, git_dir=git_dir)
-        head_sha = _session_repo_git(worktree, "rev-parse", "HEAD").strip()
+        head_sha = session_head_sha(worktree)
         worktree = replace(worktree, head_sha=head_sha)
         # base_sha is the FIXED pin: keep an existing one, set it to this head only when the
         # manifest row never had one (e.g. created by manifest_create, which does no git).
@@ -1189,7 +1295,7 @@ def open_work_session(
     with _repo_lock(locks_dir, name):
         path.parent.mkdir(parents=True, exist_ok=True)
         if os.path.lexists(git_dir):
-            shutil.rmtree(git_dir)  # left by an interrupted clone; it has no worktree
+            remove_session_dir(git_dir, best_effort=False)  # interrupted clone with no worktree
         git_dir.parent.mkdir(parents=True, exist_ok=True)
         if reconstruct:
             _fetch_branch(mirror, branch, identity=identity)
@@ -1247,7 +1353,7 @@ def remove_work_session(session: WorkSession) -> None:
     """
     remove_worktree(session.worktree)
     if session.worktree.git_dir is not None:
-        shutil.rmtree(session.worktree.git_dir, ignore_errors=True)
+        remove_session_dir(session.worktree.git_dir)
 
 
 def copy_session_index(worktree: Worktree, scratch: Path) -> Path:
@@ -1320,6 +1426,22 @@ def _nested_git_entries(root: Path, *, skip: set[str]) -> list[str]:
     return sorted(found)
 
 
+def _require_session_branch(worktree: Worktree) -> None:
+    """Refuse a host-side branch switch or detached HEAD, even at the same commit."""
+    try:
+        ref = _session_repo_git(worktree, "symbolic-ref", "HEAD")
+    except GitError as exc:
+        raise GitError(
+            f"{worktree.path} has a detached or unreadable HEAD. "
+            f"Restore the task branch {worktree.branch!r} before continuing."
+        ) from exc
+    if ref != f"refs/heads/{worktree.branch}":
+        raise GitError(
+            f"{worktree.path} is on {ref!r}. Restore the task branch {worktree.branch!r} "
+            "before continuing."
+        )
+
+
 def commit_all(
     worktree: Worktree, message: str, *, body: str = "", identity: Identity | None = None
 ) -> None:
@@ -1333,8 +1455,8 @@ def commit_all(
     the host's. Centaur is an extension of the local operator and deliberately takes no commit
     attribution. No ``GIT_AUTHOR_*``, ``GIT_COMMITTER_*``, or signing override is ever passed.
 
-    Git runs on the parent-owned git dir, hardened (:func:`_session_repo_git`). Nested repos never
-    run anything: every gitlink path in the parent's index and HEAD tree is excluded from staging
+    Git requires the task branch before staging on the parent-owned git dir.
+    Nested repos never run anything. Every gitlink path in the parent's index and HEAD is excluded
     (a real submodule's gitlink stays as the base has it), and a gitlink the HEAD tree does not
     have (a nested repo ``add`` picked up) is unstaged and refused with :class:`GitError`. A nested
     ``.git`` found by a filesystem walk is refused before staging, for a readable error.
@@ -1347,6 +1469,7 @@ def commit_all(
             f"or add them to .gitignore"
         )
     excludes = [f":(exclude,literal){path}" for path in sorted(known)]
+    _require_session_branch(worktree)
     _session_repo_git(worktree, "add", "-A", "--", ".", *excludes)
     added = _index_gitlinks(worktree) - _head_gitlinks(worktree)
     if added:
@@ -1378,19 +1501,24 @@ def commit_all_if_changed(
 
 
 def session_head_sha(worktree: Worktree) -> str:
-    """The session's current HEAD sha, from the parent-owned git dir."""
+    """Read the parent-owned HEAD only if it still names the task branch."""
+    _require_session_branch(worktree)
     return _session_repo_git(worktree, "rev-parse", "HEAD").strip()
 
 
 def push_session_branch(
-    worktree: Worktree, *, locks_dir: Path | None = None, identity: Identity | None = None
+    worktree: Worktree,
+    *,
+    expected_sha: str | None = None,
+    locks_dir: Path | None = None,
+    identity: Identity | None = None,
 ) -> None:
-    """Push the session branch to ``origin/<branch>`` via the mirror — the ONLY push.
+    """Push the exact session commit to ``origin/<branch>`` via the mirror.
 
-    session → mirror → origin, all in the parent: the branch is fetched from the session's
-    parent-owned git dir (hardened) into the mirror's private ``refs/centaur/sessions/<branch>``
-    ref, that ref is pushed (non-force) from the parent-owned mirror to ``origin/<branch>``, and the
-    private ref is deleted (best-effort). The private namespace never collides with the mirror's
+    The parent fetches the session branch into the mirror's private
+    ``refs/centaur/sessions/<branch>`` ref. Both that ref and the live task branch must match
+    ``expected_sha`` (defaults to the session HEAD before fetch). Push the verified SHA without
+    force and remove the private ref. The private namespace never collides with the mirror's
     checked-out branch and is outside ``fetch --prune``. Only ``workflows/land.py`` calls this,
     passing ``locks_dir`` so the mirror-side handoff runs under the per-repo :func:`_repo_lock`
     (the private ref is per-branch, so it is safe without). The mirror push runs with
@@ -1407,6 +1535,8 @@ def push_session_branch(
         _repo_lock(locks_dir, worktree.repo) if locks_dir is not None else contextlib.nullcontext()
     )
     with lock:
+        if expected_sha is None:
+            expected_sha = session_head_sha(worktree)
         _session_git(
             "-C",
             str(mirror),
@@ -1423,8 +1553,11 @@ def push_session_branch(
         except GitError:
             before = ""
         try:
+            fetched = _git("rev-parse", "--verify", private, cwd=mirror)
+            if fetched != expected_sha or session_head_sha(worktree) != expected_sha:
+                raise GitError(f"task branch {branch!r} changed during handoff. Nothing pushed.")
             _remote_git(
-                "push", "origin", f"{private}:refs/heads/{branch}", cwd=mirror, identity=identity
+                "push", "origin", f"{fetched}:refs/heads/{branch}", cwd=mirror, identity=identity
             )
         finally:
             with contextlib.suppress(GitError):
@@ -1453,8 +1586,8 @@ def open_pull_request(
     a fork's parent. ``target`` (from :func:`resolve_pr_target`, which infers the parent via
     ``gh repo view --json isFork,parent`` or applies the manifest's ``pr_base_repo`` override) puts
     it back: against a parent the command is ``gh pr create --repo <HOST/OWNER/REPO> --head
-    <fork-owner>:<branch>``; the default (within-origin) target runs exactly
-    ``gh pr create --head <branch> --base <base>`` in origin. ``base`` is a branch of the PR's
+    <fork-owner>:<branch>``. Within origin the head is the branch alone. The explicit repository
+    slug pins gh to the selected host. ``base`` is a branch of the PR's
     target repo; the caller resolves it (see ``workflows/land.py``).
 
     **An org-owned fork takes the REST create path.** ``gh pr create --head <org>:<branch>`` is
@@ -1497,6 +1630,7 @@ def open_pull_request(
             body,
             cwd=mirror,
             identity=identity,
+            host=target.host,
         )
     except _GhFailed as exc:
         if "already exists" in exc.detail.lower():
@@ -1548,6 +1682,7 @@ def _create_pr_via_api(
         ".html_url",
         cwd=mirror,
         identity=identity,
+        host=target.host,
     )
 
 
@@ -1570,6 +1705,7 @@ def _existing_pr_url(
         ".url",
         cwd=mirror,
         identity=identity,
+        host=target.host,
     )
 
 
@@ -1592,12 +1728,16 @@ def pull_request_ref(
 ) -> PullRequestRef:
     """Resolve a PR's number + head/base branches via ``gh`` (run inside the repo's mirror).
 
-    ``pr_url`` is checked with :func:`validate_pr_url` (``ValueError``) before any git or gh call.
-    The mirror sync and the ``gh`` call run as ``identity``.
+    Check the URL and its host against both the repo and the profile before starting Git or gh.
+    Fork owners may differ. A local remote has no GitHub host to compare.
     """
     import json as _json
 
-    pr_url = validate_pr_url(pr_url)
+    pr_url = pr_url.strip()
+    host = pr_url_host(pr_url)
+    repo_host = _github_host(remote)
+    if (repo_host and host != repo_host) or (identity and host != identity.host):
+        raise ValueError("pr_url must use the same GitHub host as target_repo")
     mirror = sync_mirror(remote, repos_dir=repos_dir, locks_dir=locks_dir, identity=identity)
     raw = _gh(
         "pr",
@@ -1607,6 +1747,7 @@ def pull_request_ref(
         "number,headRefName,baseRefName",
         cwd=mirror,
         identity=identity,
+        host=host,
     )
     data = _json.loads(raw)
     return PullRequestRef(

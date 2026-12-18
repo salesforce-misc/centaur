@@ -1439,4 +1439,29 @@ def test_host_gh_revert_search_uses_the_viewed_pr_url_profile_token(
     assert gh.revert_search("Salesforce-Misc/centaur", 2) == []
     cmd, env = seen[-1]
     assert cmd[1:3] == ["pr", "list"]
+    assert cmd[cmd.index("--repo") + 1] == "github.com/Salesforce-Misc/centaur"
     assert env is not None and env["GH_TOKEN"] == "tok-misc"
+
+
+@pytest.mark.parametrize("host", ["first.invalid", "other.invalid"])
+def test_host_gh_uses_enterprise_token_only_on_the_configured_host(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    monkeypatch.setenv("GH_HOST", "first.invalid")
+    monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "token")
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        commands.append(cmd)
+        expected = "token" if host == "first.invalid" else None
+        assert kwargs["env"].get("GH_ENTERPRISE_TOKEN") == expected
+        return workspace.subprocess.CompletedProcess(cmd, 0, stdout="{}")
+
+    monkeypatch.setattr(workspace.subprocess, "run", fake_run)
+    gh = reflect_wf.HostGh()
+    url = f"https://{host}/acme/repo/pull/7"
+    gh.pr_view(url)
+    gh.pr_diff(url)
+    gh.revert_search("acme/repo", 7)
+    assert [cmd[3] for cmd in commands[:2]] == [url, url]
+    assert commands[2][3:5] == ["--repo", f"{host}/acme/repo"]

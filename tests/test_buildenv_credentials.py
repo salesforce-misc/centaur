@@ -13,7 +13,10 @@ import configparser
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import pytest
+
 from centaur.config import ResolvedSandboxPolicy
+from centaur.sandbox.buildenv import BuildEnvError
 
 try:
     from centaur.sandbox.buildenv import credentials
@@ -143,6 +146,26 @@ def test_parse_npmrc_strips_userinfo_from_a_registry_url() -> None:
     assert "registry=https://reg.example/npm/" in clean
 
 
+def test_npm_registry_credentials_stay_in_routes_and_scoped_auth_wins() -> None:
+    routes, clean = credentials.parse_npmrc(
+        "registry=https://user:DEFAULT@reg.example/npm/\n"
+        '@corp:registry="https://user:IGNORED@reg.example/corp/"\n'
+        "//reg.example/corp/:_authToken=SCOPED\n"
+        "//reg.example/corp/:key=PRIVATE\nkey=PRIVATE\n; SECRET\naudit=false\ninstall-links=true\n"
+    )
+    assert clean.splitlines() == [
+        "registry=https://reg.example/npm/",
+        "@corp:registry=https://reg.example/corp/",
+        "audit=false",
+        "install-links=true",
+    ]
+    assert {r.path_prefix: r.value if r.kind == "bearer" else _basic(r) for r in routes} == {
+        "/npm": "user:DEFAULT",
+        "/corp": "SCOPED",
+    }
+    assert len(routes) == 2
+
+
 # ---------------------------------------------------------------------------------------
 # pip
 # ---------------------------------------------------------------------------------------
@@ -209,6 +232,49 @@ def test_parse_pip_conf_output_keeps_index_urls_without_userinfo() -> None:
 def test_parse_pip_conf_without_userinfo_yields_no_route() -> None:
     routes, _clean = credentials.parse_pip_conf("[global]\nindex-url = https://pypi.org/simple\n")
     assert list(routes) == []
+
+
+def test_pip_aliases_and_find_links_preserve_private_downloads() -> None:
+    routes, clean = credentials.parse_pip_conf(
+        "[global]\nindex_url=https://u:ONE@reg.example/a/simple/\n"
+        "extra_index_url=https://u:TWO@reg.example/b/simple/\n"
+        "proxy=https://proxy:SECRET@corp.example/\n"
+        "[install]\nno_index=true\nfind-links=/local/wheels\n"
+        "  https://u:THREE@reg.example/wheels/simple/\n"
+    )
+    assert {r.path_prefix: _basic(r) for r in routes} == {
+        "/a": "u:ONE",
+        "/b": "u:TWO",
+        "/wheels/simple": "u:THREE",
+    }
+    staged = configparser.RawConfigParser()
+    staged.read_string(clean)
+    assert dict(staged["global"]) == {
+        "index-url": "https://reg.example/a/simple/",
+        "extra-index-url": "https://reg.example/b/simple/",
+    }
+    assert staged["install"].getboolean("no-index")
+    assert staged["install"]["find-links"].split() == [
+        "/local/wheels",
+        "https://reg.example/wheels/simple/",
+    ]
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "find-links = https://u:SECRET@reg.example/wheels/index.html",
+        "index-url = https://reg.example/simple?token=SECRET",
+        "index-url = https://user:SECRET@[broken",
+        "index_url = https://u:SECRET@old.example/simple/\nindex-url = https://new.example/",
+    ],
+)
+def test_unsafe_urls_fail_without_logging_credentials(
+    setting: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with pytest.raises(BuildEnvError) as error:
+        credentials.parse_pip_conf(f"[global]\n{setting}\n")
+    assert "SECRET" not in str(error.value) + caplog.text
 
 
 # ---------------------------------------------------------------------------------------
