@@ -131,6 +131,7 @@ def test_run_stages_maven_settings_and_keeps_host_secrets_out_of_shell_env(
     assert host_settings.password not in json.dumps(job)
     assert f"-s {scratch / 'settings.xml'}" in shell_env["MAVEN_ARGS"]
     assert f"-Dmaven.repo.local={deps_root / 'm2'}" in shell_env["MAVEN_ARGS"]
+    assert f"-Djava.io.tmpdir={scratch}" in shell_env["JAVA_TOOL_OPTIONS"].split()
 
     # The process env carries the SAME shell-safe values as the payload (one source, no drift).
     proc_env = fake_exec["env"]

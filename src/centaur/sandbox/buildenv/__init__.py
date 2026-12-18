@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from centaur.sandbox.buildenv._paths import BuildEnvError
+from centaur.sandbox.buildenv._paths import BuildEnvError, _require_spacefree
 from centaur.sandbox.buildenv.caches import _cache_env, ensure_deps_root
 from centaur.sandbox.buildenv.credentials import (
     CredentialRoute,
@@ -148,7 +148,8 @@ def resolve_shell_env(
     * proxy ROUTING vars (see ``_PROXY_ROUTING_VARS``) so network egress goes through the proxy.
     * with ``deps_root``: every ``_DEPS_ENV`` cache var under it, ``GOFLAGS=-modcacherw``, and
       ``MAVEN_ARGS`` (``-Dmaven.repo.local``, the file-lock flag, the ``truststore`` flags when
-      given, and ``-s <maven_settings>`` when given); ``JAVA_TOOL_OPTIONS`` carries the truststore.
+      given, and ``-s <maven_settings>`` when given). ``JAVA_TOOL_OPTIONS`` carries the truststore
+      and sets ``java.io.tmpdir`` to scratch for Maven builds.
       No ``-Dsettings.security`` / master key is ever staged. ``PIP_USE_DEPRECATED=legacy-certs``
       makes pip verify against the CA bundle (its macOS default rejects nono's minted leaf).
     * with ``deps_root``: the Python index env from ``package_indexes`` (``[buildenv]``), when set.
@@ -190,8 +191,13 @@ def resolve_shell_env(
         # makes pip verify against the CA bundle above (on Linux it changes nothing else).
         env["PIP_USE_DEPRECATED"] = "legacy-certs"
         trust = _truststore_flags(truststore)
-        if trust:
-            env["JAVA_TOOL_OPTIONS"] = " ".join(trust)
+        java_options = trust.copy()
+        if maven_settings is not None:
+            # The JVM can ignore TMPDIR. Resolver needs a writable temp file to verify checksums.
+            tmpdir = _require_spacefree(scratch, "Maven scratch")
+            java_options.append(f"-Djava.io.tmpdir={tmpdir}")
+        if java_options:
+            env["JAVA_TOOL_OPTIONS"] = " ".join(java_options)
         env["MAVEN_ARGS"] = _maven_args(deps_root, trust, maven_settings)
     if java_home is not None:
         env["JAVA_HOME"] = str(java_home)

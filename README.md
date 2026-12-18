@@ -250,7 +250,8 @@ egress_allow = ["packages.example.com"]
   in `/`. Set `PIP_CONFIG_FILE=/dev/null` to skip host pip settings.
 - **Maven** matches plaintext server credentials to mirror and repository IDs. It also handles
   HTTPS credentials in repository URLs. Repositories and plugin repositories that share a
-  destination use one route. The staged file keeps mirror and repository selection,
+  destination use one route. Maven uses the turn's scratch directory for temporary files
+  during checksum verification. The staged file keeps mirror and repository selection,
   profile activation, release and snapshot policies, and supported Java compiler and encoding
   properties. Other host profile properties are omitted.
 

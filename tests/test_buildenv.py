@@ -190,7 +190,7 @@ def test_resolve_shell_env_golden_ordered_items(
         ("COREPACK_NPM_REGISTRY", MIRROR_NPM.rstrip("/")),
         ("GOPROXY", MIRROR_GO),
         ("PIP_USE_DEPRECATED", "legacy-certs"),
-        ("JAVA_TOOL_OPTIONS", " ".join(trust)),
+        ("JAVA_TOOL_OPTIONS", " ".join([*trust, f"-Djava.io.tmpdir={scratch}"])),
         ("MAVEN_ARGS", maven_args),
         ("JAVA_HOME", str(paths["jdk"])),
         ("NPM_CONFIG_USERCONFIG", str(paths["npmrc"])),
@@ -276,6 +276,7 @@ def test_resolve_shell_env_never_emits_settings_security(
         scratch, fake_proxy(), deps_root=deps_root, maven_settings=paths["settings"]
     )
     assert "-Dsettings.security" not in env["MAVEN_ARGS"]
+    assert env["JAVA_TOOL_OPTIONS"] == f"-Djava.io.tmpdir={scratch}"
 
 
 def test_resolve_shell_env_without_deps_root_has_no_build_keys(
