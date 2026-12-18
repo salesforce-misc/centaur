@@ -103,18 +103,18 @@
 
   const setup = [
     {
-      title: "Install Centaur",
+      title: "Install centaur",
       intro: `Start in your Python project. Install <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, Git and the <a href="https://cli.github.com/">GitHub CLI</a> first. Sign in with <code>gh auth login</code>.`,
       language: "Terminal",
       code: 'uv tool install --python 3.12 \\\n  git+https://github.com/salesforce-misc/centaur.git\nexport PATH="$(uv tool dir --bin):$PATH"',
-      note: "This installs Centaur from GitHub in its own environment. Your project needs its own Python interpreter."
+      note: "This installs centaur from GitHub in its own environment. Your project needs its own Python interpreter."
     },
     {
       title: "Configure OpenRouter",
       intro: `Create an <a href="https://openrouter.ai/settings/keys">OpenRouter key</a>. Run these commands in Bash or Zsh, paste the key at the hidden prompt and press Enter.`,
       language: "Terminal",
       code: 'printf "OpenRouter key> " && read -rs OPENROUTER_API_KEY && \\\n  export OPENROUTER_API_KEY && centaur configure openrouter',
-      note: "Keep this terminal open. Centaur prints the config path and leaves existing files untouched. Keep the key out of chat and config files."
+      note: "Keep this terminal open. centaur prints the config path and leaves existing files untouched. Keep the key out of chat and config files."
     },
     {
       title: "Allow Python downloads",
@@ -125,7 +125,7 @@
     },
     {
       title: "Connect your harness",
-      intro: "Using Claude Code? Register Centaur in your Python project, then launch Claude from the same terminal so it inherits your key.",
+      intro: "Using Claude Code? Register centaur in your Python project, then launch Claude from the same terminal so it inherits your key.",
       language: "Terminal",
       code: "claude mcp add centaur -- centaur mcp\nclaude",
       note: "For another MCP client, use <code>centaur mcp</code> over stdio and make <code>OPENROUTER_API_KEY</code> available to the server process."

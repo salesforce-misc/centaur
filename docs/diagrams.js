@@ -91,7 +91,7 @@
     path("M158 144L197 125L236 144L197 163Z",ink) +
     `<text x="197" y="150" text-anchor="middle" stroke="none" fill="${paper}" font-size="17" font-weight="750">LLM</text>`
 
-  // MCP bridges two separate systems. Centaur owns its own workflows, state and Git.
+  // MCP bridges two separate systems. centaur owns its own workflows, state and Git.
   const link = cable("M197 266V382") +
     repeat(2,i=>move(197,278+i*79,
       path("M-12-7H12V7H-12Z",paper,2) + path("M-12-3H12M-12 3H12"))) +
@@ -108,7 +108,7 @@
     outer + inner +
     layerNote(1,358,109,"Outer harness","Skills + hooks") +
     layerNote(2,306,206,"Inner harness","Agent loop",35) +
-    layerNote(3,360,439,"Centaur","Local workflows"))
+    layerNote(3,360,439,"centaur","Local workflows"))
 
   function globe(x, y) {
     return move(x, y, dot(0,0,45,paper) +

@@ -3,7 +3,7 @@ window.centaurTools = [
     id: "preflight",
     title: "Check your setup",
     summary: "Find missing tools, keys and permissions before starting a task. The default check makes no model calls.",
-    prompt: "Run Centaur preflight. Is my OpenRouter setup ready for CLI-42?",
+    prompt: "Run centaur preflight. Is my OpenRouter setup ready for CLI-42?",
     stages: [
       { label: "Load settings", detail: "Read config.toml and check the model IDs for each agent.", icon: "document" },
       { label: "Check the host", detail: "Check Git, the GitHub CLI, sandbox support and registry access rules.", icon: "terminal" },
@@ -14,7 +14,7 @@ window.centaurTools = [
     id: "manifest_create",
     title: "Define the change",
     summary: "A manifest ties one task to one repository. Give it a task ID, a base branch and a clear definition of done.",
-    prompt: "Create a Centaur manifest for CLI-42 on main in git@github.com:acme/weather-cli.git. Add --json to the CLI. Require valid JSON and keep the default text output.",
+    prompt: "Create a centaur manifest for CLI-42 on main in git@github.com:acme/weather-cli.git. Add --json to the CLI. Require valid JSON and keep the default text output.",
     stages: [
       { label: "Validate inputs", detail: "Check the task ID, repository URL and base branch.", icon: "check" },
       { label: "Bind the task", detail: "Save the repository and branch locally. The task ID names the work branch.", icon: "branch" },
@@ -40,7 +40,7 @@ window.centaurTools = [
     stages: [
       { label: "Open the checkout", detail: "Check plan approval and prepare the task’s build and test environment.", icon: "repo" },
       { label: "Code and review", detail: "Write tests when required, implement the change and review the diff.", icon: "code" },
-      { label: "Commit locally", detail: "Centaur commits the changes on the task branch and reports open findings.", icon: "branch" },
+      { label: "Commit locally", detail: "centaur commits the changes on the task branch and reports open findings.", icon: "branch" },
     ],
   },
   {
@@ -102,7 +102,7 @@ window.centaurTools = [
     id: "manifest_list",
     title: "Find work in progress",
     summary: "Browse tasks across repositories or narrow the list by repository and state.",
-    prompt: "List the Centaur tasks for acme/weather-cli. Which have an approved plan but no implementation yet?",
+    prompt: "List the centaur tasks for acme/weather-cli. Which have an approved plan but no implementation yet?",
     stages: [
       { label: "Read manifests", detail: "Load local task records and apply the optional repository filter.", icon: "database" },
       { label: "Calculate state", detail: "Use the event log and saved approvals to work out where each task stands.", icon: "graph" },

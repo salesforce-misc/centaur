@@ -16,8 +16,8 @@
       document.documentElement.dataset.theme = theme
     }
   </script>
-  <title>Centaur | A local software factory you own</title>
-  <meta name="description" content="Plan, build and verify changes on your own machine. Use Centaur’s MCP tools from a coding harness or a workflow you write.">
+  <title>centaur | A local software factory you own</title>
+  <meta name="description" content="Plan, build and verify changes on your own machine. Use centaur’s MCP tools from a coding harness or a workflow you write.">
   <link rel="stylesheet" href="./site.css">
   <script defer src="./tools.js"></script>
   <script defer src="./machines.js"></script>
@@ -44,7 +44,7 @@
 
   <header class="mast">
     <div class="shell mast-inner">
-      <a class="wordmark" href="#top" aria-label="Centaur home">Centaur</a>
+      <a class="wordmark" href="#top" aria-label="centaur home">centaur</a>
       <nav aria-label="Main" id="navigation">
         <a href="#quickstart">Quickstart</a>
         <a href="#tools">MCP tools</a>
@@ -65,7 +65,7 @@
       <div class="intro">
         <div class="overline"><span class="stripe"></span><span class="open-source">Open source <span class="slash">/</span></span> Apache 2.0 <span class="slash">/</span> macOS and Linux only</div>
         <h1>A local software<br>factory <em>you own.</em></h1>
-        <p>Plan a change, write the code, run tests and open a pull request. Centaur exposes each step as an MCP tool. Let your coding harness choose the next step, or script the workflow your team already uses.</p>
+        <p>Plan a change, write the code, run tests and open a pull request. centaur exposes each step as an MCP tool. Let your coding harness choose the next step, or script the workflow your team already uses.</p>
         <div class="actions">
           <a class="primary" href="https://github.com/salesforce-misc/centaur"><svg class="icon"><use href="#github"/></svg>View on GitHub<svg class="icon outbound"><use href="#external"/></svg></a>
           <button class="pypi" disabled><svg class="icon"><use href="#pypi"/></svg>PyPI <small>Coming soon</small></button>
@@ -82,7 +82,7 @@
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
-            <p>Centaur runs on <strong>macOS and Linux only</strong>. This example uses <strong>OpenRouter</strong> with a <strong>Python</strong> project.</p>
+            <p>centaur runs on <strong>macOS and Linux only</strong>. This example uses <strong>OpenRouter</strong> with a <strong>Python</strong> project.</p>
             <div id="steps" class="steps" role="tablist" aria-label="Quickstart steps" aria-orientation="vertical"></div>
           </div>
           <div id="step-panel" class="step-panel" role="tabpanel" tabindex="0"></div>
@@ -108,11 +108,11 @@
     <section class="section tools" id="tools">
       <div class="shell">
         <div class="section-id"><span>02</span> MCP tools</div>
-        <h2>Working with Centaur</h2>
+        <h2>Working with centaur</h2>
         <p class="section-summary">The example task <code>CLI-42</code> adds a <code>--json</code> flag to a Python weather CLI. Try it with your own repo and a fresh task ID.</p>
         <div class="tool-grid">
           <div class="tool-rail">
-            <div class="tool-tabs" id="tool-tabs" role="tablist" aria-label="Centaur MCP tools" aria-orientation="vertical"></div>
+            <div class="tool-tabs" id="tool-tabs" role="tablist" aria-label="centaur MCP tools" aria-orientation="vertical"></div>
             <label class="tool-picker">Choose a tool<select aria-label="Choose a tool"></select></label>
           </div>
           <div id="tool-panel" class="tool-panel" role="tabpanel" tabindex="0"></div>
@@ -120,7 +120,7 @@
         <noscript><a href="https://github.com/salesforce-misc/centaur#mcp-tools">Read the MCP tool reference on GitHub</a></noscript>
         <aside class="steering" aria-labelledby="steering-title">
           <h3 id="steering-title">Steer the next call</h3>
-          <p>Did the first plan skip error cases? Try <q>Revise the plan to cover <code>--json</code> when the weather API times out.</q> Your harness can pass feedback as <code>context</code> to plan, implement or verify. Centaur still enforces each call’s permissions and budget.</p>
+          <p>Did the first plan skip error cases? Try <q>Revise the plan to cover <code>--json</code> when the weather API times out.</q> Your harness can pass feedback as <code>context</code> to plan, implement or verify. centaur still enforces each call’s permissions and budget.</p>
           <a class="text-link" href="https://demianbrecht.com/posts/context-as-a-control-surface/">Context as a Control Surface<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
         </aside>
       </div>
@@ -131,18 +131,18 @@
         <div class="chapter-text">
           <div class="section-id"><span>03</span> Architecture</div>
           <h2>A harness within <br>the <em>harness.</em></h2>
-          <p>Centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
+          <p>centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
           <ol class="key">
-            <li><b>Outer harness</b><p>Your team writes skills, agent definitions and hooks that guide the work. You connect tools like Centaur here.</p></li>
+            <li><b>Outer harness</b><p>Your team writes skills, agent definitions and hooks that guide the work. You connect tools like centaur here.</p></li>
             <li><b>Inner harness</b><p>The coding tool runs the loop around the language model. It manages context, calls tools and feeds results back to the model.</p></li>
-            <li><b>Centaur over MCP</b><p>A single <code>centaur_plan</code> call can run a planner and a reviewer with separate budgets. Centaur saves the plan locally and returns it to the caller.</p></li>
+            <li><b>centaur over MCP</b><p>A single <code>centaur_plan</code> call can run a planner and a reviewer with separate budgets. centaur saves the plan locally and returns it to the caller.</p></li>
           </ol>
           <div class="reading">
             <a class="text-link" href="https://demianbrecht.com/posts/the-harness-within-the-harness/">Read the original essay<svg class="icon"><use href="#external"/></svg></a>
             <a class="text-link" href="https://martinfowler.com/articles/harness-engineering.html">Harness layers explained<svg class="icon"><use href="#external"/></svg></a>
           </div>
         </div>
-        <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls Centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
+        <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
       </div>
     </section>
     <section class="section chapter security" id="security">
@@ -150,11 +150,11 @@
         <div class="chapter-text">
           <div class="section-id"><span>04</span> Security</div>
           <h2>Limits the kernel <br>can <em>enforce.</em></h2>
-          <p>Each agent turn gets a fresh sandbox. Centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
+          <p>Each agent turn gets a fresh sandbox. centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
           <ol class="key">
             <li><b>Files</b><p>Builds can write to the task checkout, scratch space and the repo’s cache. Host tools are read-only.</p></li>
             <li><b>Network</b><p>The proxy allows model hosts by default. You choose which package hosts to add. Model requests can include code.</p></li>
-            <li><b>Git and credentials</b><p>Centaur commits and pushes from outside the sandbox. The proxy adds registry credentials only to allowed downloads.</p></li>
+            <li><b>Git and credentials</b><p>centaur commits and pushes from outside the sandbox. The proxy adds registry credentials only to allowed downloads.</p></li>
           </ol>
           <a class="text-link" href="https://github.com/salesforce-misc/centaur#secure-by-default">See permissions and known limits<svg class="icon"><use href="#external"/></svg></a>
         </div>
@@ -182,7 +182,7 @@
             <div id="compose"></div>
             <p>Start Phoenix from that folder with Docker running.</p>
             <div id="phoenix"></div>
-            <p>Enable tracing in Centaur’s <code>config.toml</code> and restart your MCP client.</p>
+            <p>Enable tracing in centaur’s <code>config.toml</code> and restart your MCP client.</p>
             <div id="tracing"></div>
             <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>. To stop Phoenix, run <code>docker compose down</code>. The Docker volume keeps your traces.</p>
           </details>
@@ -194,7 +194,7 @@
       <div class="shell">
         <div class="section-id"><span>06</span> Build environment</div>
         <h2>Supported <em>toolchains.</em></h2>
-        <p class="section-summary">Centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
+        <p class="section-summary">centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
         <table>
           <thead>
             <tr><th scope="col">Ecosystem</th><th scope="col">Build tools</th><th scope="col">Setup notes</th></tr>
@@ -202,15 +202,15 @@
           <tbody>
             <tr>
               <th scope="row">Python</th><td>uv, pip</td>
-              <td>Install Python first. Centaur detects versions managed by uv. pip can reuse selected <code>pip.conf</code> settings.</td>
+              <td>Install Python first. centaur detects versions managed by uv. pip can reuse selected <code>pip.conf</code> settings.</td>
             </tr>
             <tr>
               <th scope="row">Node.js</th><td>npm, pnpm, Yarn</td>
-              <td>Centaur detects nvm, fnm and Volta. Corepack uses the configured npm registry.</td>
+              <td>centaur detects nvm, fnm and Volta. Corepack uses the configured npm registry.</td>
             </tr>
             <tr>
               <th scope="row">Java</th><td>Maven, Gradle</td>
-              <td>Centaur selects an installed JDK from the root <code>pom.xml</code> and reuses Maven mirrors and profiles. Gradle uses the project’s repositories.</td>
+              <td>centaur selects an installed JDK from the root <code>pom.xml</code> and reuses Maven mirrors and profiles. Gradle uses the project’s repositories.</td>
             </tr>
             <tr>
               <th scope="row">Go</th><td>Go modules</td>
@@ -218,7 +218,7 @@
             </tr>
             <tr>
               <th scope="row">Rust</th><td>Cargo, rustup</td>
-              <td>Centaur uses installed rustup toolchains with a separate Cargo home per repository. Rust support has had limited testing.</td>
+              <td>centaur uses installed rustup toolchains with a separate Cargo home per repository. Rust support has had limited testing.</td>
             </tr>
           </tbody>
         </table>
@@ -227,7 +227,7 @@
     </section>
   </main>
   <footer><div class="shell">
-    <a class="wordmark" href="#top">Centaur</a>
+    <a class="wordmark" href="#top">centaur</a>
     <a href="https://github.com/salesforce-misc/centaur/blob/main/LICENSE.txt">Apache 2.0</a>
     <a href="https://github.com/salesforce-misc/centaur">GitHub <svg class="icon"><use href="#external"/></svg></a>
     <a href="#top">Back to top <svg class="icon up"><use href="#arrow"/></svg></a>
