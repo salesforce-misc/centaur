@@ -191,15 +191,17 @@ Centaur reuses selected host build settings and keeps a dependency cache per rep
 (`<state>/__deps__/<repo_key>`, shared by that repo's tasks across runs). Older versions kept
 one cache directly under `__deps__`. Those top-level cache directories can be deleted.
 
-Tools installed by Homebrew (macOS or Linux), nvm, fnm, Volta, rustup or uv-managed Python are found and made available read-only; `centaur_preflight` reports which were detected.
+Centaur detects Homebrew (macOS or Linux), nvm, fnm, Volta, rustup, uv-managed Python and
+the official Go distribution in `/usr/local/go`. These tools are available read-only.
+`centaur_preflight` reports which were detected.
 
 | Ecosystem | Host config reused | When |
 | --- | --- | --- |
 | Python (uv / pip) | `pip.conf` | `pyproject.toml`, `requirements*.txt`, `setup.py`, `setup.cfg` or `uv.lock` in the repo root |
-| Node (npm / yarn) | `.npmrc` | `package.json` in the repo root |
+| Node (npm / pnpm / yarn) | `.npmrc` | `package.json` in the repo root |
 | Java (Maven / Gradle) | Maven mirrors, profiles and repositories from `~/.m2/settings.xml`, JDK selected from the root pom | root `pom.xml` |
 | Rust (Cargo, via rustup) | none (lightly tested) |
-| Go | none (lightly tested) |
+| Go | No host Go configuration | Per-repository build and module caches on all build turns |
 
 ## Secure by default
 
@@ -224,18 +226,38 @@ Builds trust the proxy's CA through the CA bundle and a read-only JDK truststore
 
 ### Private registries
 
+Set the default registries in `config.toml` and allow their hosts for builds.
+
+```toml
+[buildenv]
+npm_registry = "https://packages.example.com/repository/npm/"
+go_proxy = "https://packages.example.com/repository/go/"
+
+[sandbox.implement]
+egress_allow = ["packages.example.com"]
+```
+
 - **npm** keeps default and scoped registry mappings. Use host-scoped `_authToken`, `_auth`
   or `username` with `_password`. HTTPS registry URLs can also supply Basic credentials,
-  including `[buildenv].npm_registry`.
+  including `[buildenv].npm_registry`. Corepack uses that registry to fetch package managers
+  such as pnpm and caches them per repository.
+- **Go** uses `[buildenv].go_proxy` as its sole `GOPROXY` URL. Centaur adds no public or
+  direct fallback. Omit it to keep Go's defaults. For modules missing checksums in `go.sum`,
+  Go may need access to the checksum database through the mirror or a separate allowed host.
+  On macOS, use Go 1.27 or newer for the proxy CA in `SSL_CERT_FILE`.
 - **pip and uv** support HTTPS credentials in index URLs. Centaur handles both hyphens and
   underscores in pip option names. For authenticated `find-links`, use a directory URL ending
   in `/`. Set `PIP_CONFIG_FILE=/dev/null` to skip host pip settings.
 - **Maven** matches plaintext server credentials to mirror and repository IDs. It also handles
-  HTTPS credentials in repository URLs. The staged file keeps mirror and repository selection,
+  HTTPS credentials in repository URLs. Repositories and plugin repositories that share a
+  destination use one route. Maven uses the turn's scratch directory for temporary files
+  during checksum verification. The staged file keeps mirror and repository selection,
   profile activation, release and snapshot policies, and supported Java compiler and encoding
   properties. Other host profile properties are omitted.
 
-Use literal registry URLs without query strings or fragments. Use HTTPS for embedded credentials.
+If two tools share an allowed host, port and registry path, use the same credentials for both.
+Preflight reports conflicting credentials before a build starts. Use literal registry URLs
+without query strings or fragments. Use HTTPS for embedded credentials.
 Keep one spelling of each pip option per section, since aliases count as the same option.
 Centaur omits host proxy settings and inline client keys. If your build relies on custom settings,
 verify dependency resolution with an empty cache before upgrading.

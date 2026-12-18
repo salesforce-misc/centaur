@@ -347,6 +347,59 @@ def test_parse_maven_servers_matches_server_ids_to_mirror_and_repository_urls() 
     ]
 
 
+def test_maven_shared_repository_and_plugin_repository_use_one_route() -> None:
+    root = ET.fromstring(f"""<settings xmlns="{_NS}">
+      <servers><server><id>central</id><username>u</username><password>pw</password>
+      </server></servers>
+      <profiles><profile>
+        <repositories><repository><id>central</id><url>https://repo.example/group/</url>
+        </repository></repositories>
+        <pluginRepositories><pluginRepository><id>central</id>
+          <url>https://repo.example/group</url>
+        </pluginRepository></pluginRepositories>
+      </profile></profiles>
+    </settings>""")
+    [route] = credentials.parse_maven_servers(root)
+    assert (route.host, route.path_prefix, _basic(route)) == ("repo.example", "/group", "u:pw")
+
+
+def test_maven_mirror_routes_deduplicate_credentials_and_preserve_paths_and_ports() -> None:
+    root = ET.fromstring("""<settings><mirrors>
+      <mirror><id>a</id><url>https://u:pw@repo.example/group</url></mirror>
+      <mirror><id>b</id><url>https://u:pw@REPO.example:443/group/</url></mirror>
+      <mirror><id>c</id><url>https://u:pw@repo.example/other/</url></mirror>
+      <mirror><id>d</id><url>https://u:pw@repo.example:8443/group</url></mirror>
+    </mirrors></settings>""")
+    routes = credentials.parse_maven_servers(root)
+    assert [(r.host, r.path_prefix) for r in routes] == [
+        ("repo.example", "/group"),
+        ("repo.example", "/other"),
+        ("repo.example:8443", "/group"),
+    ]
+
+
+def test_maven_conflicting_credentials_fail_without_revealing_values(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root = ET.fromstring("""<settings>
+      <servers><server><id>a</id><username>alice</username><password>ONE</password>
+      </server></servers>
+      <mirrors>
+        <mirror><id>a</id><url>https://repo.example/group</url></mirror>
+        <mirror><id>b</id><url>https://bob:TWO@repo.example/group/</url></mirror>
+      </mirrors>
+    </settings>""")
+    routes = credentials.parse_maven_servers(root)
+    assert credentials.routes_for(routes, ResolvedSandboxPolicy(), ()) == ()
+    with pytest.raises(BuildEnvError) as error:
+        credentials.routes_for(routes, ResolvedSandboxPolicy(allow_all_egress=True), ())
+    diagnostic = str(error.value) + caplog.text
+    for secret in ("alice", "ONE", "bob", "TWO"):
+        assert secret not in diagnostic
+    for pair in (b"alice:ONE", b"bob:TWO"):
+        assert base64.b64encode(pair).decode() not in diagnostic
+
+
 def test_parse_maven_servers_drops_unmatched_encrypted_and_interpolated() -> None:
     routes = credentials.parse_maven_servers(ET.fromstring(_MAVEN_XML))
     hosts = {r.host for r in routes}

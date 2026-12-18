@@ -285,6 +285,67 @@ def test_homebrew_jdk_lookup(tmp_path: Path) -> None:
     assert profile.find_jdk(21) == (tmp_path / home.lstrip("/")).resolve()
 
 
+# --- Official Go distribution ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_go_grants_only_the_official_install_and_exposes_its_bin(
+    tmp_path: Path, platform: str
+) -> None:
+    facts = _facts(tmp_path, platform, os_release={"ID": "debian"})
+    root = facts.path("/usr/local/go")
+    _tree(root, dirs=("src/runtime",), files=("bin/go", f"pkg/tool/{platform}_arm64/compile"))
+    _tree(tmp_path, dirs=("/usr/local/var", "/home/dev/go/pkg/mod"))
+    profile = detect_host(facts)
+    assert "go" in profile.providers
+    assert profile.read_dirs == (root.resolve(),)
+    assert profile.path_tools == (root / "bin",)
+    assert profile.child_path().split(os.pathsep)[0] == str(root / "bin")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (),
+        ("bin/go",),
+        ("bin/go", "src/runtime/runtime.go"),
+        ("bin/go", "pkg/tool/linux_amd64/compile"),
+    ],
+)
+def test_missing_or_incomplete_go_install_is_skipped(
+    tmp_path: Path, files: tuple[str, ...]
+) -> None:
+    facts = _facts(tmp_path, "linux", env={"GOROOT": str(tmp_path / "home/dev")})
+    _tree(facts.path("/usr/local/go"), files=files)
+    _tree(facts.home, dirs=("src/runtime",), files=("bin/go", "pkg/tool/linux_amd64/compile"))
+    profile = detect_host(facts)
+    assert "go" not in profile.providers
+    assert profile.read_dirs == ()
+    assert profile.path_tools == ()
+    assert "GOROOT" not in profile.env
+
+
+def test_go_does_not_grant_a_redirected_install_root(tmp_path: Path) -> None:
+    facts = _facts(tmp_path, "darwin")
+    _tree(facts.home, dirs=("src/runtime",), files=("bin/go", "pkg/tool/darwin_arm64/compile"))
+    _tree(tmp_path, dirs=("/usr/local",))
+    facts.path("/usr/local/go").symlink_to(facts.home)
+    profile = detect_host(facts)
+    assert "go" not in profile.providers
+    assert facts.home.resolve() not in profile.read_dirs
+
+
+def test_homebrew_go_keeps_its_own_root_with_official_go_also_installed(tmp_path: Path) -> None:
+    facts = _facts(tmp_path, "darwin")
+    root = facts.path("/usr/local/go")
+    _tree(root, dirs=("src/runtime",), files=("bin/go", "pkg/tool/darwin_arm64/compile"))
+    _tree(tmp_path, files=("/opt/homebrew/bin/brew", "/opt/homebrew/bin/go"))
+    profile = detect_host(facts)
+    bins = profile.child_path().split(os.pathsep)
+    assert bins.index(str(facts.path("/opt/homebrew/bin"))) < bins.index(str(root / "bin"))
+    assert "GOROOT" not in profile.env
+
+
 # --- Node version managers ---------------------------------------------------------------------
 
 

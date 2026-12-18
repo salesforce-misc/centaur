@@ -29,8 +29,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MAVEN_REPO_SUBDIR = "m2"
-# Maven's resolver lock for a local repo shared by concurrent turns.
-_MAVEN_FILE_LOCK = "-Daether.syncContext.named.factory=file-lock"
+# Maven Resolver's file locks require a filesystem-safe name mapper.
+_MAVEN_FILE_LOCK = (
+    "-Daether.syncContext.named.factory=file-lock",
+    "-Daether.syncContext.named.nameMapper=file-gav",
+)
 _MAVEN_SETTINGS_NAME = "settings.xml"
 _MAVEN_HOST_SETTINGS: tuple[str, ...] = (".m2/settings.xml",)
 
@@ -195,7 +198,7 @@ def _maven_args(
     maven_args = [
         f"-Dmaven.repo.local="
         f"{_require_spacefree(deps_root / _MAVEN_REPO_SUBDIR, 'Maven local repo')}",
-        _MAVEN_FILE_LOCK,
+        *_MAVEN_FILE_LOCK,
         *trust,
     ]
     if maven_settings is not None:

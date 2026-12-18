@@ -64,6 +64,13 @@ class CredentialRoute:
     kind: CredentialKind
     value: str = field(repr=False)
 
+    @property
+    def destination(self) -> tuple[str, int, str]:
+        """The proxy matches a host, HTTPS port and path, regardless of ecosystem."""
+        authority = urlsplit(f"//{self.host}")
+        port = authority.port if authority.port is not None else 443
+        return authority.hostname or self.host, port, self.path_prefix.rstrip("/")
+
     def describe(self) -> dict[str, str]:
         """The route's identity (host, path prefix, ecosystem, kind), never its value."""
         return {
@@ -212,11 +219,9 @@ def parse_npmrc(text: str) -> tuple[tuple[CredentialRoute, ...], str]:
         if host:
             routes.append(CredentialRoute("npm", host, prefix, kind, value))
     # Prefer explicit scoped credentials to those embedded in a registry URL.
-    scopes = {(r.host, r.path_prefix) for r in routes}
+    scopes = {r.destination for r in routes}
     routes.extend(
-        r
-        for r in parse_index_urls(registries, ecosystem="npm")
-        if (r.host, r.path_prefix) not in scopes
+        r for r in parse_index_urls(registries, ecosystem="npm") if r.destination not in scopes
     )
     clean = "\n".join(kept)
     return tuple(routes), clean + "\n" if clean else ""
@@ -299,7 +304,8 @@ def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
     URLs come from ``mirrors/mirror`` and each profile's ``repositories/repository`` and
     ``pluginRepositories/pluginRepository``. A server with an encrypted (``{...}``) or
     interpolated (``${...}``) username or password, or a ``privateKey``, is dropped with a
-    value-free warning; a server with no matching URL yields no route.
+    value-free warning; a server with no matching URL yields no route. A repository and a
+    plugin repository using the same URL and credential share a single route.
     """
     urls: dict[str, list[str]] = {}
 
@@ -353,12 +359,16 @@ def parse_maven_servers(root: ET.Element) -> tuple[CredentialRoute, ...]:
     for sid, entries in urls.items():
         if sid not in server_ids:
             routes.extend(parse_index_urls(entries, ecosystem="maven"))
-    return tuple(routes)
+
+    return distinct_routes(routes)
 
 
-def _hostname(host: str) -> str:
-    """``host`` without a port (``host`` may be ``name:port``)."""
-    return urlsplit(f"//{host}").hostname or host
+def distinct_routes(routes: Iterable[CredentialRoute]) -> tuple[CredentialRoute, ...]:
+    """Collapse identical proxy rules. Check conflicts only for allowed hosts in routes_for."""
+    unique: dict[tuple[tuple[str, int, str], CredentialKind, str], CredentialRoute] = {}
+    for route in routes:
+        unique.setdefault((route.destination, route.kind, route.value), route)
+    return tuple(unique.values())
 
 
 def routes_for(
@@ -366,16 +376,21 @@ def routes_for(
     policy: ResolvedSandboxPolicy,
     derived_hosts: tuple[str, ...],
 ) -> tuple[CredentialRoute, ...]:
-    """The routes whose host ``policy`` permits; each dropped host is logged without its value."""
-    kept: list[CredentialRoute] = []
+    """Keep one credential per allowed destination. Never choose between conflicting values."""
+    kept: dict[tuple[str, int, str], CredentialRoute] = {}
     for route in routes:
-        if policy.permits(_hostname(route.host), derived_hosts):
-            kept.append(route)
-        else:
+        key = route.destination
+        if not policy.permits(key[0], derived_hosts):
             logger.warning(
                 "dropping %s credential route for %s%s: host is not in the egress allow-list",
                 route.ecosystem,
                 route.host,
                 route.path_prefix,
             )
-    return tuple(kept)
+            continue
+        previous = kept.setdefault(key, route)
+        if previous.kind != route.kind or previous.value != route.value:
+            raise BuildEnvError(
+                f"Conflicting build credentials for {route.host}{route.path_prefix or '/'}"
+            )
+    return tuple(kept.values())

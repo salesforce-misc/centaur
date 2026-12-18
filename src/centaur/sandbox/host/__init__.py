@@ -2,7 +2,7 @@
 
 Every OS- or package-manager-specific fact lives here and nowhere else. One OS provider matches
 (``macos``, or ``linux`` with a ``debian`` or ``rhel`` refinement); then any number of toolchain
-providers (Homebrew, Node version managers, rustup, uv-managed Python). Each contributes host paths
+providers (Homebrew, Go, Node version managers, rustup, uv-managed Python). Each adds host paths
 and settings; :func:`detect_host` merges them into one :class:`HostProfile` that the runner (grants,
 PATH, env) and the build env (CA bundle, JDK) read.
 

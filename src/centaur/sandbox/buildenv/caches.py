@@ -15,9 +15,11 @@ _DEPS_ENV: tuple[tuple[str, str], ...] = (
     ("UV_CACHE_DIR", "uv"),
     ("PIP_CACHE_DIR", "pip"),
     ("npm_config_cache", "npm"),
+    ("COREPACK_HOME", "corepack"),
     ("YARN_GLOBAL_FOLDER", "yarn"),
     ("GRADLE_USER_HOME", "gradle"),
     ("CARGO_HOME", "cargo"),
+    ("GOCACHE", "go/build"),
     # Go >= 1.21 stores downloaded toolchains in the module cache, so this moves them too.
     ("GOMODCACHE", "go/mod"),
     ("GOPATH", "go/path"),

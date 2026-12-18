@@ -27,15 +27,20 @@ from centaur.sandbox.host import host_profile
 # resolve_shell_env sets NO index env (each tool uses its public default).
 MIRROR_PYPI = "https://mirror.example.com/pypi/simple"
 MIRROR_NPM = "https://mirror.example.com/npm/"
-_MIRROR = PackageIndexes(pypi_index=MIRROR_PYPI, npm_registry=MIRROR_NPM)
-FILE_LOCK = "-Daether.syncContext.named.factory=file-lock"
+MIRROR_GO = "https://mirror.example.com/go/"
+_MIRROR = PackageIndexes(pypi_index=MIRROR_PYPI, npm_registry=MIRROR_NPM, go_proxy=MIRROR_GO)
+FILE_LOCK = (
+    "-Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
+)
 CACHE_VARS: tuple[tuple[str, str], ...] = (
     ("UV_CACHE_DIR", "uv"),
     ("PIP_CACHE_DIR", "pip"),
     ("npm_config_cache", "npm"),
+    ("COREPACK_HOME", "corepack"),
     ("YARN_GLOBAL_FOLDER", "yarn"),
     ("GRADLE_USER_HOME", "gradle"),
     ("CARGO_HOME", "cargo"),
+    ("GOCACHE", "go/build"),
     ("GOMODCACHE", "go/mod"),
     ("GOPATH", "go/path"),
 )
@@ -182,8 +187,10 @@ def test_resolve_shell_env_golden_ordered_items(
         ("UV_PYTHON_DOWNLOADS", "never"),
         ("UV_DEFAULT_INDEX", MIRROR_PYPI),
         ("npm_config_registry", MIRROR_NPM),
+        ("COREPACK_NPM_REGISTRY", MIRROR_NPM.rstrip("/")),
+        ("GOPROXY", MIRROR_GO),
         ("PIP_USE_DEPRECATED", "legacy-certs"),
-        ("JAVA_TOOL_OPTIONS", " ".join(trust)),
+        ("JAVA_TOOL_OPTIONS", " ".join([*trust, f"-Djava.io.tmpdir={scratch}"])),
         ("MAVEN_ARGS", maven_args),
         ("JAVA_HOME", str(paths["jdk"])),
         ("NPM_CONFIG_USERCONFIG", str(paths["npmrc"])),
@@ -223,6 +230,8 @@ def test_resolve_shell_env_sets_no_index_env_by_default(
     # env (only uv's never-download policy).
     env = buildenv.resolve_shell_env(scratch, fake_proxy(), deps_root=deps_root)
     assert "npm_config_registry" not in env
+    assert "COREPACK_NPM_REGISTRY" not in env
+    assert "GOPROXY" not in env
     assert "PIP_INDEX_URL" not in env
     assert "UV_DEFAULT_INDEX" not in env
     assert env["UV_PYTHON_DOWNLOADS"] == "never"
@@ -267,12 +276,13 @@ def test_resolve_shell_env_never_emits_settings_security(
         scratch, fake_proxy(), deps_root=deps_root, maven_settings=paths["settings"]
     )
     assert "-Dsettings.security" not in env["MAVEN_ARGS"]
+    assert env["JAVA_TOOL_OPTIONS"] == f"-Djava.io.tmpdir={scratch}"
 
 
 def test_resolve_shell_env_without_deps_root_has_no_build_keys(
     scratch: Path, fake_proxy: Any
 ) -> None:
-    env = buildenv.resolve_shell_env(scratch, fake_proxy())
+    env = buildenv.resolve_shell_env(scratch, fake_proxy(), package_indexes=_MIRROR)
     proxy_routed = [k for k in fake_proxy().env_vars() if k in buildenv._PROXY_ROUTING_VARS]
     assert list(env.items()) == [
         ("TMPDIR", str(scratch)),
@@ -284,6 +294,8 @@ def test_resolve_shell_env_without_deps_root_has_no_build_keys(
     for var in ("UV_DEFAULT_INDEX", "UV_PYTHON_DOWNLOADS", "PIP_INDEX_URL", "JAVA_HOME"):
         assert var not in env, var
     assert "npm_config_registry" not in env
+    assert "COREPACK_NPM_REGISTRY" not in env
+    assert "GOPROXY" not in env
     assert "NONO_PROXY_TOKEN" not in env
 
 
@@ -654,6 +666,7 @@ def _cred_settings(
     egress: list[str],
     pypi_index: str | None = None,
     npm_registry: str | None = None,
+    go_proxy: str | None = None,
 ) -> Settings:
     from centaur.config import BuildenvConfig, SandboxConfig, SandboxProfileConfig
 
@@ -661,7 +674,9 @@ def _cred_settings(
         llm=LLMConfig(),
         state_dir=str(tmp_path / "state"),
         sandbox=SandboxConfig(implement=SandboxProfileConfig(egress_allow=egress)),
-        buildenv=BuildenvConfig(pypi_index=pypi_index, npm_registry=npm_registry),
+        buildenv=BuildenvConfig(
+            pypi_index=pypi_index, npm_registry=npm_registry, go_proxy=go_proxy
+        ),
     )
     return Settings(path=tmp_path / "config.toml", server=server)
 
@@ -780,3 +795,40 @@ def test_configured_npm_credentials_override_the_same_host_and_prefix(
         "basic",
     )
     assert base64.b64decode(route.value) == b"u:NEW"
+
+
+def test_go_proxy_credentials_follow_egress_and_keep_the_full_path(
+    tmp_path: Path, isolated_home: Path
+) -> None:
+    proxy = "https://user:p%40ss@reg.example/go/simple/"
+    settings = _cred_settings(tmp_path, egress=["reg.example"], go_proxy=proxy)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "go.mod").touch()
+    [route] = buildenv.prepare_build_credentials(
+        settings, wt, settings.sandbox.resolve("implement")
+    )
+    assert route.describe() == {
+        "ecosystem": "go",
+        "host": "reg.example",
+        "path_prefix": "/go/simple",
+        "kind": "basic",
+    }
+    assert base64.b64decode(route.value) == b"user:p@ss"
+    assert _routes(_cred_settings(tmp_path, egress=[], go_proxy=proxy), wt) == []
+
+
+def test_shared_go_and_npm_destination_has_one_proxy_rule(
+    tmp_path: Path, isolated_home: Path
+) -> None:
+    settings = _cred_settings(
+        tmp_path,
+        egress=["reg.example"],
+        npm_registry="https://u:pw@reg.example/shared/",
+        go_proxy="https://u:pw@REG.example:443/shared",
+    )
+    [route] = buildenv.prepare_build_credentials(
+        settings, tmp_path, settings.sandbox.resolve("implement")
+    )
+    assert route.destination == ("reg.example", 443, "/shared")
+    assert base64.b64decode(route.value) == b"u:pw"

@@ -457,6 +457,7 @@ def test_describe_names_each_configured_index_host(tmp_path: Path) -> None:
         pypi_index="https://pypi.example.test/simple",
         pypi_extra_indexes=["https://extra.example.test/simple"],
         npm_registry="https://npm.example.test/",
+        go_proxy="https://go.example.test/modules/",
     )
     text = config.ResolvedSandboxPolicy().describe(
         deps_root=tmp_path / "__deps__", buildenv=buildenv
@@ -464,6 +465,7 @@ def test_describe_names_each_configured_index_host(tmp_path: Path) -> None:
     assert "pypi.example.test" in text
     assert "extra.example.test" in text
     assert "npm.example.test" in text
+    assert "go.example.test" in text
     assert "internal" not in text.lower()
 
 
@@ -472,6 +474,7 @@ def test_describe_never_renders_index_url_userinfo(tmp_path: Path) -> None:
         pypi_index="https://alice:s3cr3t@pypi.example.com/simple",
         pypi_extra_indexes=["https://carol:p4ssw0rd@extra.example.com/simple"],
         npm_registry="https://bob:t0k3n@npm.example.com/",
+        go_proxy="https://dave:GO-SECRET@go.example.com:8443/private-mirror/",
     )
     text = config.ResolvedSandboxPolicy().describe(
         deps_root=tmp_path / "__deps__", buildenv=buildenv
@@ -479,8 +482,25 @@ def test_describe_never_renders_index_url_userinfo(tmp_path: Path) -> None:
     assert "pypi.example.com" in text
     assert "extra.example.com" in text
     assert "npm.example.com" in text
-    for leaked in ("alice", "s3cr3t", "carol", "p4ssw0rd", "bob", "t0k3n"):
+    assert "go.example.com" in text
+    assert "go.example.com:8443" not in text
+    assert "private-mirror" not in text
+    for leaked in ("alice", "s3cr3t", "carol", "p4ssw0rd", "bob", "t0k3n", "dave", "GO-SECRET"):
         assert leaked not in text
+
+
+@pytest.mark.parametrize("separator", [",", "|"])
+def test_describe_rejects_go_proxy_lists_without_rendering_secrets(
+    tmp_path: Path, separator: str
+) -> None:
+    from centaur.sandbox.buildenv import BuildEnvError
+
+    buildenv = config.BuildenvConfig(
+        go_proxy=f"https://first.example.com/{separator}https://u:GO-SECRET@second.example.com/"
+    )
+    with pytest.raises(BuildEnvError) as exc:
+        config.ResolvedSandboxPolicy().describe(deps_root=tmp_path, buildenv=buildenv)
+    assert "GO-SECRET" not in str(exc.value)
 
 
 def test_describe_without_deps_root_ignores_buildenv() -> None:
@@ -1472,6 +1492,7 @@ def test_buildenv_defaults_to_public_indexes(tmp_path: Path) -> None:
     assert be.pypi_index is None
     assert be.pypi_extra_indexes == []
     assert be.npm_registry is None
+    assert be.go_proxy is None
 
 
 def test_buildenv_parses_configured_indexes(tmp_path: Path) -> None:
@@ -1481,11 +1502,13 @@ def test_buildenv_parses_configured_indexes(tmp_path: Path) -> None:
         'pypi_index = "https://mirror.example/pypi/simple"\n'
         'pypi_extra_indexes = ["https://extra.example/pypi/simple"]\n'
         'npm_registry = "https://mirror.example/npm/"\n'
+        'go_proxy = "https://mirror.example/go/"\n'
     )
     be = load_settings(override).buildenv
     assert be.pypi_index == "https://mirror.example/pypi/simple"
     assert be.pypi_extra_indexes == ["https://extra.example/pypi/simple"]
     assert be.npm_registry == "https://mirror.example/npm/"
+    assert be.go_proxy == "https://mirror.example/go/"
 
 
 def test_buildenv_flows_into_prepare_build_env(tmp_path: Path) -> None:
@@ -1497,6 +1520,7 @@ def test_buildenv_flows_into_prepare_build_env(tmp_path: Path) -> None:
         "[llm]\n[buildenv]\n"
         'pypi_index = "https://mirror.example/pypi/simple"\n'
         'npm_registry = "https://mirror.example/npm/"\n'
+        'go_proxy = "https://mirror.example/go/"\n'
     )
     settings = load_settings(override)
     worktree = tmp_path / "wt"
@@ -1504,6 +1528,7 @@ def test_buildenv_flows_into_prepare_build_env(tmp_path: Path) -> None:
     build = be_mod.prepare_build_env(settings, worktree, "repo")
     assert build.package_indexes.pypi_index == "https://mirror.example/pypi/simple"
     assert build.package_indexes.npm_registry == "https://mirror.example/npm/"
+    assert build.package_indexes.go_proxy == "https://mirror.example/go/"
 
 
 # --- [llm.<provider>].api_key_command: per-provider parent-side key commands --------------------
