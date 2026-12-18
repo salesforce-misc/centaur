@@ -52,33 +52,63 @@
     return path(d, "none", 8) + path(d, "none", 4.6, live ? orange : paper)
   }
 
-  const layerNote = (n,y,title,note) =>
-    path(`M377 ${y}h33`) + dot(377,y,3,orange) + number(424,y,n) +
-    caption(450, y+5, title, false, "start") +
-    caption(450, y+26, note, true, "start")
+  function layerNote(n,x,y,title,note,rise=0) {
+    const lead = `M${x} ${y-rise}l${rise*2} ${rise}H399`
+    return path(lead,"none",4,paper) + path(lead) +
+      dot(x,y-rise,3.5,orange) + number(399,y,n) +
+      caption(425, y+5, title, false, "start") +
+      caption(425, y+26, note, true, "start")
+  }
 
-  // Exploded view. The eleven contact pads represent the eleven typed tool calls.
-  const bus = group("matrix(1 .49 -1 .49 213 213)",
-    path("M0 0H114V114H0Z", paper, 2) +
-    repeat(11, i => path(`M${7+i*9.4} 9v12h5V9zM${7+i*9.4} 93v12h5V93z`, ink, 1)) +
-    path("M15 30h84v54H15z", ink) +
-    `<text x="57" y="68" font-size="32" font-weight="700" stroke="none" fill="${paper}" text-anchor="middle">MCP</text>`)
+  // The team's instructions, skills, hooks and agent definitions surround the runtime.
+  const modulePanel = (x, symbol) => move(x,34,
+    path("M-31-23H31V23H-31Z",paper,1.7) + dot(-26,-18,1) + dot(26,18,1) + symbol)
+  const outer = plate("layers",197,166,172,83,19) +
+    path("M25 96L197 10L369 96V166L197 80L25 166Z",shade,2.2) +
+    path("M25 96L197 10L369 96L361 100L197 18L33 100Z",orange) +
+    path("M197 18V80M25 96V166M369 96V166","none",2) +
+    group("matrix(1 -.5 0 1 25 96)",
+      modulePanel(49,path("M-12-16H4L12-8V16H-12ZM4-16V-8H12M-6-3H6M-6 3H6M-6 9H1",paper,2)) +
+      modulePanel(124,path("M-7-9L-16 0L-7 9M7-9L16 0L7 9","none",3) +
+        path("M4-13L-4 13","none",4,orange))) +
+    group("matrix(1 .5 0 1 197 10)",
+      modulePanel(48,path("M0-10V-5C0 3 12 0 12 8C12 20-11 20-11 6","none",3) +
+        dot(0,-11,5,orange) + path("M-15 10L-11 4L-6 10",ink)) +
+      modulePanel(123,path("M-16-8H16V13H-16ZM0-8V-14M-10 17H10","none",2.4) +
+        dot(0,-14,3,orange) + dot(-6,2,3) + dot(6,2,3)))
+
+  // The coding tool runs its own loop around the model, above its context and tools.
+  const inner = path("M80 153V176L189 231H205L314 176V153Z", shade,2) +
+    path("M80 153L189 98H205L314 153L205 208H189Z",paper,2) +
+    path("M189 208V231M205 208V231M87 162L182 210M212 210L307 162","none",1) +
+    group("matrix(1 .505 0 1 80 153)",caption(55,18,"Context",true)) +
+    group("matrix(1 -.505 0 1 205 208)",caption(55,18,"Tools",true)) +
+    path("M114 160Q101 152 118 144L172 117M280 146Q293 154 276 162L222 189","none",3) +
+    path("M169 112H182L175 122ZM225 194H212L219 184Z",ink) +
+    path("M138 144V159L197 188L256 159V144Z", "url(#hatch-layers)",2) +
+    path("M138 144L197 115L256 144L197 173Z", orange,2.3) +
+    repeat(7,i=>path(`M${146+i*7} ${156+i*3.45}v8l-5 3M${248-i*7} ${156+i*3.45}v8l5 3`,"none",2)) +
+    path("M158 144L197 125L236 144L197 163Z",ink) +
+    `<text x="197" y="150" text-anchor="middle" stroke="none" fill="${paper}" font-size="17" font-weight="750">LLM</text>`
+
+  // MCP bridges two separate systems. Centaur owns its own workflows, state and Git.
+  const link = cable("M197 266V382") +
+    repeat(2,i=>move(197,278+i*79,
+      path("M-12-7H12V7H-12Z",paper,2) + path("M-12-3H12M-12 3H12"))) +
+    move(197,315,path("M-43-17H43V17H-43Z",ink,2) +
+      dot(-35,0,2.5,orange) + dot(35,0,2.5,orange) +
+      `<text y="7" text-anchor="middle" stroke="none" fill="${paper}" font-size="20" font-weight="700">MCP</text>`)
 
   figure("layers", 549,
-    plate("layers",213,428,172,83,21) +
-    cable("M121 418l92 48 89-48") +
-    machine("model","agent",128,418,.86) +
-    machine("database","state",298,418,.86) +
-    machine("branch","git",213,462,.8) +
-    dashed("M51 420V274M375 420V274") +
-    plate("layers",213,269,172,83,17,true) + bus +
-    dashed("M51 262V125M375 262V125") +
-    plate("layers",213,130,172,83,19) +
-    machine("terminal","client",141,128,1.12) +
-    machine("code","script",285,128,1.12) +
-    layerNote(1,139,"Caller","Chat or code") +
-    layerNote(2,277,"MCP","Tool calls") +
-    layerNote(3,439,"Centaur","Local work"))
+    plate("layers",197,428,172,83,21) + link +
+    cable("M112 418L197 378L282 418L197 462Z") +
+    machine("code","workflow",112,418,.86) +
+    machine("database","state",282,418,.86) +
+    machine("branch","git",197,462,.8) +
+    outer + inner +
+    layerNote(1,358,109,"Outer harness","Skills + hooks") +
+    layerNote(2,306,206,"Inner harness","Agent loop",35) +
+    layerNote(3,360,439,"Centaur","Local workflows"))
 
   function globe(x, y) {
     return move(x, y, dot(0,0,45,paper) +

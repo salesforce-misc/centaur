@@ -52,7 +52,8 @@
   })
   const navLinks = [...$("navigation").querySelectorAll("a")]
   function highlightSection() {
-    const active = navLinks.filter(a => $(a.hash.slice(1)).getBoundingClientRect().top <= 150).pop()
+    const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1
+    const active = atEnd ? navLinks.at(-1) : navLinks.filter(a => $(a.hash.slice(1)).getBoundingClientRect().top <= 150).pop()
     for (const link of navLinks) {
       if (link === active) link.setAttribute("aria-current", "location")
       else link.removeAttribute("aria-current")
@@ -92,7 +93,7 @@
 
   function codeBlock(language, source) {
     const markup = html(source)
-      .replace(/(^|\s)(uvx?|export|centaur|claude|read|sqlite3|SELECT|FROM|ORDER BY|LIMIT)(?=\s|$)/gm, '$1<span class="cmd">$2</span>')
+      .replace(/(^|\s)(uv|export|centaur|claude|read|sqlite3|docker compose|SELECT|FROM|ORDER BY|LIMIT)(?=\s|$)/gm, '$1<span class="cmd">$2</span>')
       .replace(/^(\[[a-z.]+\])$/gm, '<span class="toml">$1</span>')
     return `<div class="snippet" data-copy>
       <div class="snippet-top"><span>${icon("terminal")}${language}</span>${copyButton(language)}</div>
@@ -229,6 +230,21 @@
   toolSelect.onchange = () => openTool(toolSelect.selectedIndex)
 
   $("sqlite").innerHTML = codeBlock("Terminal", 'sqlite3 -readonly -header -column \\\n  "${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" \\\n  \'SELECT tool, manifest_id AS task, status, duration_ms\n   FROM toollog ORDER BY id DESC LIMIT 10;\'')
-  $("phoenix").innerHTML = codeBlock("Terminal", "PHOENIX_HOST=127.0.0.1 \\\nPHOENIX_ALLOW_EXTERNAL_RESOURCES=false \\\nuvx arize-phoenix serve")
+  const compose = `services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "127.0.0.1:6006:6006"
+    environment:
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_WORKING_DIR: /mnt/data
+    volumes:
+      - phoenix_data:/mnt/data
+volumes:
+  phoenix_data: {}`
+  $("compose-download").href = "data:application/yaml;charset=utf-8," + encodeURIComponent(compose + "\n")
+  $("compose").innerHTML = codeBlock("compose.yaml", compose)
+  $("phoenix").innerHTML = codeBlock("Terminal", "docker compose up -d")
   $("tracing").innerHTML = codeBlock("config.toml", "[observability]\nenabled = true")
 })()

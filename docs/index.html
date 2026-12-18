@@ -52,6 +52,7 @@
         <a href="#architecture">Architecture</a>
         <a href="#security">Security</a>
         <a href="#observability">Observability</a>
+        <a href="#toolchains">Toolchains</a>
       </nav>
       <div class="mast-actions">
         <a class="repo-link" href="https://github.com/salesforce-misc/centaur" aria-label="GitHub"><svg class="icon"><use href="#github"/></svg><span>GitHub</span><svg class="icon"><use href="#external"/></svg></a>
@@ -63,7 +64,7 @@
   <main id="main">
     <section class="hero shell">
       <div class="intro">
-        <div class="overline"><span class="stripe"></span> Open source <span class="slash">/</span> Apache 2.0</div>
+        <div class="overline"><span class="stripe"></span><span class="open-source">Open source <span class="slash">/</span></span> Apache 2.0 <span class="slash">/</span> macOS and Linux only</div>
         <h1>A local software<br>factory <em>you own.</em></h1>
         <p>Plan a change, write the code, run tests and open a pull request. Centaur exposes each step as an MCP tool. Let your coding harness choose the next step, or script the workflow your team already uses.</p>
         <div class="actions">
@@ -82,7 +83,7 @@
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
-            <p>This example uses <strong>OpenRouter</strong> with a <strong>Python</strong> project on macOS or Linux.</p>
+            <p>Centaur runs on <strong>macOS and Linux only</strong>. This example uses <strong>OpenRouter</strong> with a <strong>Python</strong> project.</p>
             <div id="steps" class="steps" role="tablist" aria-label="Quickstart steps" aria-orientation="vertical"></div>
           </div>
           <div id="step-panel" class="step-panel" role="tabpanel" tabindex="0"></div>
@@ -131,15 +132,18 @@
         <div class="chapter-text">
           <div class="section-id"><span>03</span> Architecture</div>
           <h2>A harness within <br>the <em>harness.</em></h2>
-          <p>Start a plan in chat. Let a script take over verification. Both use the same local task through the Model Context Protocol (MCP).</p>
+          <p>Centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
           <ol class="key">
-            <li><b>Your outer harness</b><p>A coding assistant gathers context and chooses a tool. A script can make the same choice with fixed rules.</p></li>
-            <li><b>The MCP boundary</b><p>A call passes the task ID and the context you select. The rest of the conversation stays with the caller.</p></li>
-            <li><b>Centaur’s inner harness</b><p>Code checks prerequisites, runs agents with separate budgets and saves results. Only <code>land</code> pushes.</p></li>
+            <li><b>Outer harness</b><p>Your team writes skills, agent definitions and hooks that guide the work. You connect tools like Centaur here.</p></li>
+            <li><b>Inner harness</b><p>The coding tool runs the loop around the language model. It manages context, calls tools and feeds results back to the model.</p></li>
+            <li><b>Centaur over MCP</b><p>A single <code>centaur_plan</code> call can run a planner and a reviewer with separate budgets. Centaur saves the plan locally and returns it to the caller.</p></li>
           </ol>
-          <a class="text-link" href="https://demianbrecht.com/posts/the-harness-within-the-harness/">Read the original essay<svg class="icon"><use href="#external"/></svg></a>
+          <div class="reading">
+            <a class="text-link" href="https://demianbrecht.com/posts/the-harness-within-the-harness/">Read the original essay<svg class="icon"><use href="#external"/></svg></a>
+            <a class="text-link" href="https://martinfowler.com/articles/harness-engineering.html">Harness layers explained<svg class="icon"><use href="#external"/></svg></a>
+          </div>
         </div>
-        <figure class="drawing" id="layers" aria-label="A client or script calls Centaur through MCP. Centaur runs the workflow locally."></figure>
+        <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls Centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
       </div>
     </section>
     <section class="section chapter security" id="security">
@@ -174,15 +178,52 @@
           <h3>Arize Phoenix <small>Optional</small></h3>
           <p>Follow an agent turn through its model requests and tool calls in a local trace.</p>
           <details>
-            <summary>Enable local traces<svg class="icon"><use href="#plus"/></svg></summary>
-            <p>Start <a href="https://arize.com/docs/phoenix">Phoenix</a> in a separate terminal. Keep traces private. They can include prompts, code and responses.</p>
+            <summary>Run Phoenix with Docker Compose<svg class="icon"><use href="#plus"/></svg></summary>
+            <p>Save <a id="compose-download" download="compose.yaml">compose.yaml</a> in an empty folder. This <a href="https://arize.com/docs/phoenix/self-hosting/deployment-options/docker#sqlite">single-user setup</a> uses localhost without a login. Traces can include prompts, code and responses.</p>
+            <div id="compose"></div>
+            <p>Start Phoenix from that folder with Docker running.</p>
             <div id="phoenix"></div>
-            <p>Add this to <code>config.toml</code> and restart your MCP client.</p>
+            <p>Enable tracing in Centaur’s <code>config.toml</code> and restart your MCP client.</p>
             <div id="tracing"></div>
-            <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>.</p>
+            <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>. To stop Phoenix, run <code>docker compose down</code>. The Docker volume keeps your traces.</p>
           </details>
         </div>
         <figure class="drawing" id="records" aria-label="A local run writes to SQLite. Optional tracing sends agent spans to Phoenix on localhost."></figure>
+      </div>
+    </section>
+    <section class="section toolchains" id="toolchains">
+      <div class="shell">
+        <div class="section-id"><span>06</span> Build environment</div>
+        <h2>Supported <em>toolchains.</em></h2>
+        <p class="section-summary">Centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Ecosystem</th><th scope="col">Build tools</th><th scope="col">Setup notes</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Python</th><td>uv, pip</td>
+              <td>Install Python first. Centaur detects versions managed by uv. pip can reuse selected <code>pip.conf</code> settings.</td>
+            </tr>
+            <tr>
+              <th scope="row">Node.js</th><td>npm, pnpm, Yarn</td>
+              <td>Centaur detects nvm, fnm and Volta. Corepack uses the configured npm registry.</td>
+            </tr>
+            <tr>
+              <th scope="row">Java</th><td>Maven, Gradle</td>
+              <td>Centaur selects an installed JDK from the root <code>pom.xml</code> and reuses Maven mirrors and profiles. Gradle uses the project’s repositories.</td>
+            </tr>
+            <tr>
+              <th scope="row">Go</th><td>Go modules</td>
+              <td>Use Go from Homebrew or <code>/usr/local/go</code>. Set <code>go_proxy</code> to use a module mirror.</td>
+            </tr>
+            <tr>
+              <th scope="row">Rust</th><td>Cargo, rustup</td>
+              <td>Centaur uses installed rustup toolchains with a separate Cargo home per repository. Rust support has had limited testing.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Allow package hosts in <code>[sandbox.implement]</code> for both builds and verification. <a href="https://github.com/salesforce-misc/centaur#private-registries">Configure private registries</a></p>
       </div>
     </section>
   </main>
