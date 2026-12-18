@@ -56,9 +56,10 @@ tests/                  one test_<module>.py per module
 - **Secrets.** The agent never handles a secret. Model keys are read only in the parent (env var
   or `api_key_command`) and reach the child only as `CENTAUR_MODEL_KEY`. Host build credentials
   (npm, pip, Maven) are read only in the parent and reach nono only as credential route files
-  (parent-only, 0600, outside every sandbox grant, removed when the runner closes); the proxy adds them to GET/HEAD
-  requests on the registry path, so a turn can download through them but never sees them,
-  publish and deploy cannot authenticate, and a header-echoing upstream would reflect them.
+  (parent-only, 0600, outside every sandbox grant, deleted once the proxy has read them at
+  start); the proxy adds them to GET/HEAD requests on the registry path, so a turn can download
+  through them but never sees them, publish and deploy cannot authenticate, and a header-echoing
+  upstream would reflect them.
   Staged build configs carry no credential. Identity profiles (git/gh) stay separate. Never put a
   secret in the payload, the toollog or a config file.
 - **One task, one repo, one PR.** The `task_id` is the branch name, checkout directory and lock

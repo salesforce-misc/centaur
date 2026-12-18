@@ -1457,3 +1457,60 @@ async def test_turns_without_a_stray_commit_record_none(tmp_path: Path) -> None:
     await _run(settings, _state(remote), FakeRunner(worktree=wt))
     for row in _turn_rows(settings):
         assert "stray_commits" not in row["attributes"]
+
+
+_NPM_SECRET = "npm-HOST-SECRET-7f3a"
+_PIP_SECRET = "pip-HOST-SECRET-91bc"
+_MVN_SECRET = "mvn-HOST-SECRET-4d2e"
+
+_HOST_SECRET_SETTINGS = f"""<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <servers>
+    <server><id>corp</id><username>deploy</username><password>{_MVN_SECRET}</password></server>
+  </servers>
+  <mirrors>
+    <mirror><id>corp</id><mirrorOf>*</mirrorOf>
+      <url>https://repo.example.com/repository/public</url></mirror>
+  </mirrors>
+</settings>
+"""
+
+
+async def test_no_host_build_credential_reaches_the_toollog_or_turnlog(
+    tmp_path: Path, temp_home: Path
+) -> None:
+    (temp_home / ".npmrc").write_text(f"//reg.example/npm/group/:_authToken={_NPM_SECRET}\n")
+    (temp_home / ".config" / "pip").mkdir(parents=True)
+    (temp_home / ".config" / "pip" / "pip.conf").write_text(
+        f"[global]\nindex-url = https://u:{_PIP_SECRET}@nx.example/repository/pypi/simple\n"
+    )
+    (temp_home / ".m2").mkdir()
+    (temp_home / ".m2" / "settings.xml").write_text(_HOST_SECRET_SETTINGS)
+    remote = _context_origin(
+        tmp_path / "origin",
+        {
+            "package.json": "{}\n",
+            "pyproject.toml": "[project]\nname = 'x'\n",
+            "pom.xml": _POM_RELEASE_17,
+        },
+    )
+    settings = _settings(tmp_path)
+    runner = RecordingRunner(worktree=_session_worktree(settings, remote))
+    result, _uuid = await _run_in_call(settings, _state(remote), runner)
+    assert result.status == "ok"
+    # The turns did run in all three ecosystems, so the host configs were in play.
+    assert {eco for eco, _path in runner.turns[0].host_configs} == {"npm", "pip"}
+    assert runner.turns[0].maven_build is True
+
+    from sqlalchemy import select
+
+    engine = toollog.open_db(settings.toollog_db)
+    with engine.connect() as conn:
+        rows = [
+            repr(dict(r))
+            for table in (toollog.toollog, toollog.turnlog, toollog.messagelog)
+            for r in conn.execute(select(table)).mappings()
+        ]
+    assert rows
+    for secret in (_NPM_SECRET, _PIP_SECRET, _MVN_SECRET):
+        assert not any(secret in row for row in rows), secret
+        assert not any(secret in repr(payload) for payload in runner.payloads), secret

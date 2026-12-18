@@ -401,16 +401,20 @@ class AgentTurnRunner:
     runner starts (:func:`centaur.sandbox.buildenv.prepare_build_credentials`). With
     ``build_state_dir`` (implement/verify runners), each route becomes a nono ``RouteConfig`` on its
     registry host whose credential nono loads from a ``file://`` key in a parent-only 0700 dir
-    under ``build_state_dir/proxy`` (0600 files, removed on :meth:`close` or a failed start). The
-    proxy TLS-intercepts routed hosts (``intercept_ca_dir``; other hosts stay plain CONNECT) and
-    injects the credential only on GET/HEAD under the route's path prefix, so writes (publish,
-    deploy) get none and the turn never sees a value. There is no reverse-mode route or URL
-    rewriting: those force a host into L7 filtering and break other toolchains sharing it.
+    under ``build_state_dir/proxy`` (0600 files). nono reads them at ``start_proxy``, so they are
+    deleted as soon as it returns (or fails); the private dir goes once the trust bundle is
+    copied. The proxy TLS-intercepts routed hosts (``intercept_ca_dir``; other hosts stay plain
+    CONNECT) and injects the credential only on GET/HEAD under the route's path prefix, so writes
+    (publish, deploy) get none and the turn never sees a value. There is no reverse-mode route or
+    URL rewriting: those force a host into L7 filtering and break other toolchains sharing it.
 
     Build turns trust the intercept CA through a parent-written copy of the proxy's CA bundle (and
     the JDK truststore built from it) in ``build_state_dir/trust/<fingerprint>``, granted READ.
     Each proxy start mints a fresh CA, so the dir is keyed by the bundle's fingerprint: concurrent
-    runners never share or overwrite trust material. It is removed on :meth:`close`.
+    runners never share or overwrite trust material. It is removed on :meth:`close`. nono exposes
+    a bundle only when routes exist; without one the host profile's system bundle is copied the
+    same way (keyed by its own fingerprint, kept across runners), so Java and Maven turns still
+    get a truststore with the host's roots, and the shell CA env stays the host default.
 
     The planner and implement tools build SEPARATE runners (tight ``plan`` profile vs. the broader
     ``implement`` profile), so the planner's proxy is never widened by implement's policy. Children
@@ -428,6 +432,7 @@ class AgentTurnRunner:
         self._private_dir: Path | None = None
         self._trust_dir: Path | None = None
         self._ca_bundle: Path | None = None
+        self._intercepting = False
         self._start(allowed_hosts, policy, credential_routes, build_state_dir)
 
     def _start(
@@ -466,8 +471,9 @@ class AgentTurnRunner:
         proxy_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         private = Path(tempfile.mkdtemp(dir=proxy_root))
         self._private_dir = private
+        keys: list[Path] = []
         try:
-            routes = _route_configs(private, credential_routes)
+            routes = _route_configs(private, credential_routes, keys)
             ca_dir = private / "ca"
             ca_dir.mkdir(mode=0o700)
             self._proxy = start_proxy(
@@ -477,9 +483,18 @@ class AgentTurnRunner:
             shutil.rmtree(private, ignore_errors=True)
             self._private_dir = None
             raise
+        finally:
+            # nono reads route credentials at start; the files are not needed afterwards.
+            for key in keys:
+                key.unlink(missing_ok=True)
         try:
             _check_route_diagnostics(self._proxy, credential_routes)
-            self._trust_dir, self._ca_bundle = _copy_trust_bundle(self._proxy, build_state_dir)
+            self._trust_dir, self._ca_bundle, self._intercepting = _copy_trust_bundle(
+                self._proxy, build_state_dir
+            )
+            # The trust bundle is copied; nono's CA dir (and its key) is no longer needed on disk.
+            shutil.rmtree(private, ignore_errors=True)
+            self._private_dir = None
         except BaseException:
             self.close()
             raise
@@ -510,9 +525,11 @@ class AgentTurnRunner:
             and (turn.java_home is not None or turn.maven_build)
         ):
             truststore = ensure_jdk_truststore(self._trust_dir, turn.java_home, self._ca_bundle)
+        # Only an intercept bundle overrides the CA env; the host-bundle fallback (no routes)
+        # leaves the host defaults of resolve_shell_env as they are.
         ca_env = (
             {var: str(self._ca_bundle) for var in _CA_ENV_VARS}
-            if self._ca_bundle is not None
+            if self._ca_bundle is not None and self._intercepting
             else {}
         )
         maven_settings: Path | None = None
@@ -580,21 +597,30 @@ class AgentTurnRunner:
         try:
             self._proxy.shutdown()
         finally:
-            for path in (self._private_dir, self._trust_dir):
+            # A host-bundle trust dir (no intercept CA) is keyed by the shared host bundle and may
+            # be in use by another runner, so it stays; an intercept CA's dir is this runner's own.
+            trust_dir = self._trust_dir if self._intercepting else None
+            for path in (self._private_dir, trust_dir):
                 if path is not None:
                     shutil.rmtree(path, ignore_errors=True)
             self._private_dir = self._trust_dir = self._ca_bundle = None
+            self._intercepting = False
 
 
-def _route_configs(private: Path, routes: Sequence[CredentialRoute]) -> list[RouteConfig]:
+def _route_configs(
+    private: Path, routes: Sequence[CredentialRoute], keys: list[Path]
+) -> list[RouteConfig]:
     """One nono ``RouteConfig`` per route, its value written to ``private/cred-<n>`` (0600).
 
-    The route's upstream is the bare registry host (no reverse-mode path or URL rewriting); the
-    credential is injected as ``Authorization`` only on GET/HEAD under the route's path prefix.
+    Each written file is appended to ``keys`` (even if a later route fails) so the caller can
+    remove it once ``start_proxy`` has returned. The route's upstream is the bare registry host
+    (no reverse-mode path or URL rewriting); the credential is injected as ``Authorization`` only
+    on GET/HEAD under the route's path prefix.
     """
     configs: list[RouteConfig] = []
     for n, route in enumerate(routes):
         key = private / f"cred-{n}"
+        keys.append(key)
         _write_private(key, route.value.encode())
         configs.append(
             RouteConfig(
@@ -626,16 +652,24 @@ def _check_route_diagnostics(proxy: ProxyHandle, routes: Sequence[CredentialRout
         )
 
 
-def _copy_trust_bundle(proxy: ProxyHandle, state_dir: Path) -> tuple[Path | None, Path | None]:
-    """Copy the proxy's CA bundle into ``state_dir/trust/<fingerprint>``; return (dir, bundle).
+def _copy_trust_bundle(
+    proxy: ProxyHandle, state_dir: Path
+) -> tuple[Path | None, Path | None, bool]:
+    """Copy the turn CA bundle into ``state_dir/trust/<fingerprint>``; return (dir, bundle, ic).
 
-    The bundle (system roots plus this proxy's intercept CA) is written by the parent, so turns
-    are granted only parent-written trust material, never nono's CA dir. ``(None, None)`` when
-    the proxy exposes no bundle.
+    The source is the proxy's bundle (system roots plus this proxy's intercept CA; ``ic`` True)
+    or, when the proxy exposes none (nono does so only with routes), the host profile's system
+    bundle (``ic`` False), so Java and Maven turns still get a truststore with the host's private
+    roots. The copy is written by the parent, so turns are granted only parent-written trust
+    material, never nono's CA dir. ``(None, None, False)`` when there is no bundle at all.
     """
     source = proxy.env_vars().get("SSL_CERT_FILE")
+    intercepting = bool(source)
     if not source:
-        return None, None
+        host_bundle = host_profile().ca_bundle
+        if host_bundle is None:
+            return None, None, False
+        source = str(host_bundle)
     data = Path(source).read_bytes()
     trust_root = state_dir / "trust"
     trust_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -645,7 +679,7 @@ def _copy_trust_bundle(proxy: ProxyHandle, state_dir: Path) -> tuple[Path | None
     tmp = trust_dir / f".ca-bundle.pem.tmp-{os.getpid()}"
     tmp.write_bytes(data)
     os.replace(tmp, bundle)
-    return trust_dir, bundle
+    return trust_dir, bundle, intercepting
 
 
 def _session_diagnostics(exec_result: Any) -> dict[str, Any] | None:

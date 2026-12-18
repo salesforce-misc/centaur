@@ -343,17 +343,22 @@ _MVN_VALUE = "bXZuOm12bi1ST1VURS1TRUNSRVQ="  # base64 of mvn:mvn-ROUTE-SECRET
 
 
 class _InterceptProxy:
-    """nono's handle when routes are set: CA env vars name ``<ca_dir>/intercept-ca.pem``."""
+    """nono's handle: with routes, CA env vars name ``<ca_dir>/intercept-ca.pem``; else none."""
 
     token = "proxy-TOKEN-secret"
 
-    def __init__(self, ca_dir: Path) -> None:
-        self.bundle = ca_dir / "intercept-ca.pem"
+    def __init__(self, bundle: Path | None, diagnostics: list[dict[str, str]]) -> None:
+        self.bundle = bundle
+        self._diagnostics = diagnostics
 
     def env_vars(self) -> dict[str, str]:
         env = {"HTTPS_PROXY": "http://127.0.0.1:1", "NONO_PROXY_TOKEN": self.token}
-        env.update({var: str(self.bundle) for var in _ALL_CA_VARS})
+        if self.bundle is not None:
+            env.update({var: str(self.bundle) for var in _ALL_CA_VARS})
         return env
+
+    def diagnostics(self) -> list[dict[str, str]]:
+        return list(self._diagnostics)
 
     def sandbox_env(self) -> list[tuple[str, str]]:
         return list(self.env_vars().items())
@@ -368,21 +373,28 @@ class _InterceptProxy:
 @pytest.fixture
 def intercepting(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Fake ProxyConfig/start_proxy (a fresh CA per start) plus recorded exec and caps."""
-    seen: dict[str, Any] = {"starts": 0}
+    seen: dict[str, Any] = {"starts": 0, "diagnostics": []}
     monkeypatch.setattr(runner, "is_supported", lambda: True)
     monkeypatch.setattr(runner, "ProxyConfig", lambda **kw: kw)
     monkeypatch.setattr(runner, "CapabilitySet", _RecordingCaps)
 
     def _start(config: dict[str, Any]) -> _InterceptProxy:
+        # Like nono: route credentials are read now; the CA is minted only when routes exist.
         seen["config"] = config
         seen["starts"] += 1
+        seen["keys"] = {}
+        for route in config["routes"]:
+            path = _key_path(route)
+            seen["keys"][path] = (path.read_text(), _mode(path))
+        if not config["routes"]:
+            return _InterceptProxy(None, seen["diagnostics"])
         ca_dir = Path(config["intercept_ca_dir"])
         ca_dir.mkdir(parents=True, exist_ok=True)
         n = seen["starts"]
         ca = f"-----BEGIN CERTIFICATE-----\nMIIBintercept{n}\n-----END CERTIFICATE-----\n"
         seen["ca"] = ca
         (ca_dir / "intercept-ca.pem").write_text(_SYSTEM_ROOT + ca)
-        return _InterceptProxy(ca_dir)
+        return _InterceptProxy(ca_dir / "intercept-ca.pem", seen["diagnostics"])
 
     monkeypatch.setattr(runner, "start_proxy", _start)
 
@@ -483,11 +495,9 @@ def test_runner_starts_one_get_head_route_per_credential_with_interception(
         # No reverse-mode URL rewriting: the upstream is the bare registry host.
         assert urlsplit(npm.upstream).path in ("", "/")
         assert npm.path_replacement is None
-        # The credential reaches nono only through a parent-only file.
+        # The credential reaches nono only through a parent-only file (as read at start).
         for route, value in ((npm, _NPM_VALUE), (mvn, _MVN_VALUE)):
-            path = _key_path(route)
-            assert path.read_text() == value
-            assert _mode(path) == 0o600
+            assert intercepting["keys"][_key_path(route)] == (value, 0o600)
     finally:
         r.close()
 
@@ -505,7 +515,7 @@ def test_runner_never_passes_a_credential_through_its_own_environment(
         r.close()
 
 
-def test_credential_files_are_outside_every_turn_grant_and_removed_on_close(
+def test_credential_files_are_outside_every_turn_grant_and_never_outlive_start(
     tmp_path: Path,
     state_dir: Path,
     repo_deps: Path,
@@ -525,21 +535,102 @@ def test_credential_files_are_outside_every_turn_grant_and_removed_on_close(
                 assert not _under(key, granted), (key, granted)
             # nono's CA dir (it holds the CA nono signs with) is never granted either.
             assert not _under(ca_dir / "intercept-ca.pem", granted), granted
-        assert all(key.exists() for key in keys)
+        assert not any(key.exists() for key in keys)
     finally:
         r.close()
-    assert not any(key.exists() for key in keys)
     assert not any(key.parent.exists() for key in keys)
 
 
-def test_runner_close_removes_credential_files_without_any_turn(
+def test_credential_files_are_deleted_as_soon_as_the_proxy_has_started(
     state_dir: Path, intercepting: dict[str, Any]
 ) -> None:
     r = _route_runner(state_dir)
-    keys = [_key_path(route) for route in intercepting["config"]["routes"]]
-    assert all(key.exists() for key in keys)
-    r.close()
+    try:
+        keys = [_key_path(route) for route in intercepting["config"]["routes"]]
+        assert set(keys) == set(intercepting["keys"])
+        assert not any(key.exists() for key in keys)
+        assert not any(p.is_file() for p in (state_dir / "proxy").rglob("*"))
+    finally:
+        r.close()
+
+
+def test_credential_files_are_deleted_when_the_proxy_fails_to_start(
+    state_dir: Path, intercepting: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keys: list[Path] = []
+
+    def _fail(config: dict[str, Any]) -> Any:
+        keys.extend(_key_path(route) for route in config["routes"])
+        raise RuntimeError("proxy failed")
+
+    monkeypatch.setattr(runner, "start_proxy", _fail)
+    with pytest.raises(RuntimeError):
+        _route_runner(state_dir)
+    assert keys
     assert not any(key.exists() for key in keys)
+    assert not any((state_dir / "proxy").iterdir())
+
+
+def test_a_missing_route_credential_fails_the_runner_without_naming_the_value(
+    state_dir: Path, intercepting: dict[str, Any]
+) -> None:
+    intercepting["diagnostics"].append(
+        {
+            "code": "credential_not_found",
+            "severity": "warning",
+            "route_prefix": "centaur-maven-1",
+            "message": "credential not found",
+        }
+    )
+    with pytest.raises(runner.SandboxError) as excinfo:
+        _route_runner(state_dir)
+    message = str(excinfo.value)
+    assert "repo.example.com/repository/public" in message
+    assert _MVN_VALUE not in message and _NPM_VALUE not in message
+    assert not any((state_dir / "proxy").iterdir())
+    assert not any(key.exists() for key in intercepting["keys"])
+
+
+def test_java_turn_without_routes_gets_a_truststore_from_the_host_bundle(
+    tmp_path: Path,
+    state_dir: Path,
+    repo_deps: Path,
+    state_scratch: Path,
+    intercepting: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host_root = "-----BEGIN CERTIFICATE-----\nMIIBcorporateroot\n-----END CERTIFICATE-----\n"
+    host_bundle = (tmp_path / "host-ca.pem").resolve()
+    host_bundle.write_text(host_root)
+    profile = runner.HostProfile(os_name="test", ca_bundle=host_bundle)
+    monkeypatch.setattr(runner, "host_profile", lambda: profile)
+    monkeypatch.setattr(buildenv, "host_profile", lambda: profile)
+    jdk, imported = _fake_keytool(tmp_path, monkeypatch)
+    r = AgentTurnRunner("gw.example", build_state_dir=state_dir)
+    try:
+        r.run(
+            _turn(deps_root=repo_deps, java_home=jdk, maven_build=True),
+            {"stage": "implement"},
+            scratch=state_scratch,
+        )
+    finally:
+        r.close()
+    assert intercepting["config"]["routes"] == []
+    assert any("MIIBcorporateroot" in pem for pem in imported)
+    shell_env = json.loads(intercepting["files"]["input.json"])["_shell_env"]
+    opts = shell_env["JAVA_TOOL_OPTIONS"].split()
+    p12 = Path(
+        next(o for o in opts if o.startswith("-Djavax.net.ssl.trustStore=")).split("=", 1)[1]
+    )
+    assert f"-Djavax.net.ssl.trustStore={p12}" in shell_env["MAVEN_ARGS"]
+    grants = intercepting["grants"]
+    assert any(_under(p12, g) for g, m in grants if m == runner.AccessMode.READ)
+    assert not any(_under(p12, g) for g, m in grants if m == runner.AccessMode.READ_WRITE)
+    assert not _under(p12, str(state_dir / "__deps__"))
+    # The shell CA env is the host default, as without a build runner.
+    assert shell_env["SSL_CERT_FILE"] == str(host_bundle)
+    assert shell_env["REQUESTS_CA_BUNDLE"] == str(host_bundle)
+    assert "NODE_EXTRA_CA_CERTS" not in shell_env
 
 
 def test_build_turn_trusts_the_intercept_ca_through_a_read_only_bundle(
