@@ -1,6 +1,12 @@
 <!doctype html>
 <html lang="en">
 <head>
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-KCLQ98D9"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f4">
@@ -22,6 +28,9 @@
   <script defer src="./tools.js"></script>
   <script defer src="./machines.js"></script>
   <script defer src="./diagrams.js"></script>
+  <script defer src="./inside.js"></script>
+  <script defer src="./steering.js"></script>
+  <script defer src="./topology.js"></script>
   <script defer src="./site.js"></script>
 </head>
 <body id="top">
@@ -47,6 +56,8 @@
       <a class="wordmark" href="#top" aria-label="centaur home">centaur</a>
       <nav aria-label="Main" id="navigation">
         <a href="#workflow">Workflow</a>
+        <a href="#agents">Agents</a>
+        <a href="#steering">Steering</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#tools">MCP tools</a>
         <a href="#architecture">Architecture</a>
@@ -100,20 +111,107 @@
     <section class="section workflow" id="workflow">
       <div class="shell">
         <div class="section-id"><span>01</span> Example workflow</div>
-        <h2>Keep the workflow. <em>Swap the harness.</em></h2>
-        <p class="section-summary">Follow one task, <code>CLI-42</code>, from request to pull request as you add a <code>--json</code> flag to a Python weather CLI. All three clients use the same local task records. Each chat stays with its client.</p>
+        <h2>From plan to <em>pull request.</em></h2>
+        <p class="section-summary">Ask your coding harness to add a <code>--json</code> flag to a Python weather CLI. Follow <code>CLI-42</code> through four stages and see how each acceptance criterion makes it into the pull request.</p>
         <div class="handoff" hidden>
           <div class="handoff-view"><div id="handoff-art" data-stage="0" aria-hidden="true"></div></div>
           <div id="handoff-tabs" role="tablist" aria-label="Explore the stages of CLI-42"></div>
           <div id="handoff-panel" role="tabpanel" tabindex="0"></div>
         </div>
-        <noscript>Plan in Claude Code, implement in Codex, verify with a script and return to Claude Code to open the pull request.</noscript>
+        <noscript>Plan the change, build it on a local branch, verify it against the saved criteria and open a pull request.</noscript>
+        <p class="portability"><strong>Use the same harness throughout, or switch when you like.</strong> To pick up the task in another MCP client or script, use the same local state directory and task ID. Your chat stays with the original client.</p>
+      </div>
+    </section>
+
+    <section class="section agents" id="agents" aria-labelledby="agents-title">
+      <div class="shell inside-grid">
+        <div class="inside-intro">
+          <div class="section-id"><span>02</span> Inside the build</div>
+          <h2 id="agents-title">One checkout. <em>Fresh eyes.</em></h2>
+          <p class="section-summary">Inside a single call to <code>centaur_implement</code>, four agents take turns on <code>CLI-42</code>. See why the reviewer sends the change back even after the tests pass.</p>
+        </div>
+        <div id="inside-demo" role="group" aria-label="Illustrated build and review of CLI-42">
+          <p>The discoverer prepares the checkout. A test author writes a failing test and an implementer adds the flag. The reviewer finds that a timeout still prints plain text, violating AC-2. After another round of tests, code and review, centaur commits locally.</p>
+        </div>
+        <dl class="inside-memory">
+          <div>
+            <dt>Each turn starts fresh</dt>
+            <dd>Each agent gets its own sandbox, instructions and budget. centaur passes along selected findings and summaries. The previous conversation stays behind.</dd>
+          </div>
+          <div>
+            <dt>The task keeps its criteria</dt>
+            <dd>The reviewer checks the diff against <code>AC-2</code> with read-only access. A separate call to <code>centaur_verify</code> reports evidence for each ID in the manifest.</dd>
+          </div>
+          <div>
+            <dt>The repo keeps a guide</dt>
+            <dd>centaur saves setup steps, test commands and conventions locally. The next task can use the guide to prepare a fresh checkout.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section steering" id="steering" aria-labelledby="steering-title">
+      <div class="shell">
+        <div class="section-id"><span>03</span> Steering with context</div>
+        <h2 id="steering-title">Steer the work. <em>Keep the task.</em></h2>
+        <p class="section-summary">Your harness can draw on your conversation, project files and other MCP servers. It can pass selected details as <code>context</code> to plan, implement or verify without giving centaur access to those servers. For guidance across tasks, connect <a href="#context-repos">reference repositories</a>.</p>
+        <div id="steering-demo" hidden>
+          <div class="steer-scenarios" role="group" aria-label="Choose a steering example">
+            <button class="steer-scenario" type="button">Refine a plan</button>
+            <button class="steer-scenario" type="button">Failed verification</button>
+            <button class="steer-scenario" type="button">PR feedback</button>
+          </div>
+          <div class="steer-stage">
+            <figure id="steer-art" class="drawing" aria-label="The harness routes instructions to centaur’s tools. CLI-42 keeps both acceptance criteria throughout."></figure>
+            <div class="steer-story">
+              <div aria-live="polite" aria-atomic="true">
+                <span class="steer-count"></span>
+                <h3 class="steer-title"></h3>
+                <p class="steer-body"></p>
+                <div class="steer-example">
+                  <span class="steer-label"></span>
+                  <pre><code class="steer-code"></code></pre>
+                </div>
+              </div>
+              <div class="steer-controls">
+                <button type="button" class="steer-play"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"></svg><span>Play</span></button>
+                <button type="button" class="steer-back"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>Back</button>
+                <button type="button" class="steer-next"><span>Next</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <noscript><p>Your harness can send a failed check or a reviewer’s suggestion back to the implementer, verify the fix and land it on the same branch. The harness handles replies on the pull request.</p></noscript>
+        <div class="steer-note">
+          <p><strong>Did the acceptance criteria change?</strong> Context guides one call. If you agree to change the required output, update the manifest with <code>centaur_manifest_update</code>, then revise and approve the plan before implementing. Otherwise verification can fail against the old criteria.</p>
+          <a class="text-link" href="https://demianbrecht.com/posts/context-as-a-control-surface/">Context as a Control Surface<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <section id="context-repos" class="split" aria-labelledby="references-title">
+          <div>
+            <h3 id="references-title">Give agents a wider view.</h3>
+            <p>What should a timeout error look like? For <code>CLI-42</code>, the planner can check your team’s handbook and see how another service uses the shared error formatter.</p>
+            <p>The planner, plan reviewer and discoverer get read-only access to these repos. They share findings with other agents through the plan and repo guide. Only the target repo changes.</p>
+            <p>Add <code>context_repos</code> at the top of <code>config.toml</code>, before the first section header. Replace these examples with your own repos.</p>
+            <div id="reference-config"><pre><code>context_repos = [
+  "github.com/acme/handbook",
+  "github.com/acme/shared-library",
+  "github.com/acme/example-service"
+]</code></pre></div>
+            <details>
+              <summary>How does centaur access these repos?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>centaur uses Git on your machine to fetch a shallow copy of each default branch. The examples use SSH. You can also supply clone URLs. If a fetch fails, centaur warns you and skips that repo.</p>
+              <p>The sandbox reads local copies, so you don’t need to add the Git host to <code>egress_allow</code>. Excerpts can still reach your configured model in prompts.</p>
+              <p>Full discovery can consult these repos. If you already have a cached guide, pass <code>rediscover=true</code> to <code>centaur_implement</code> to refresh it.</p>
+            </details>
+          </div>
+          <figure class="drawing" id="references" aria-label="The handbook, shared library and example service are read-only references for planning, plan review and discovery."></figure>
+        </section>
       </div>
     </section>
 
     <section class="section quickstart" id="quickstart">
       <div class="shell">
-        <div class="section-id"><span>02</span> Getting started</div>
+        <div class="section-id"><span>04</span> Getting started</div>
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
@@ -142,7 +240,7 @@
 
     <section class="section tools" id="tools">
       <div class="shell">
-        <div class="section-id"><span>03</span> MCP tools</div>
+        <div class="section-id"><span>05</span> MCP tools</div>
         <h2>Working with centaur</h2>
         <p class="section-summary"><strong>Intake is up to your team.</strong> There’s no intake tool in centaur by design. Ask your coding harness to turn an issue from your tracker, a TODO, a chat message or any other brief into a task with <code>centaur_manifest_create</code>.</p>
         <p class="example-note">These prompts follow <a href="#workflow">the CLI-42 example</a>. Use your own repository and a fresh task ID when you try them.</p>
@@ -154,18 +252,13 @@
           <div id="tool-panel" class="tool-panel" role="tabpanel" tabindex="0"></div>
         </div>
         <noscript><a href="https://github.com/salesforce-misc/centaur#mcp-tools">Read the MCP tool reference on GitHub</a></noscript>
-        <aside class="steering" aria-labelledby="steering-title">
-          <h3 id="steering-title">Steer the next call</h3>
-          <p>Did the first plan skip error cases? Try <q>Revise the plan to cover <code>--json</code> when the weather API times out.</q> Your harness can pass feedback as <code>context</code> to plan, implement or verify. centaur still enforces each call’s permissions and budget.</p>
-          <a class="text-link" href="https://demianbrecht.com/posts/context-as-a-control-surface/">Context as a Control Surface<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
-        </aside>
       </div>
     </section>
 
     <section class="section chapter architecture" id="architecture">
       <div class="shell split">
         <div class="chapter-text">
-          <div class="section-id"><span>04</span> Architecture</div>
+          <div class="section-id"><span>06</span> Architecture</div>
           <h2>A harness within <br>the <em>harness.</em></h2>
           <p>centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
           <ol class="key">
@@ -179,12 +272,48 @@
           </div>
         </div>
         <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
+        <section id="control-loop" class="split" aria-labelledby="loop-title">
+          <div class="loop-copy">
+            <div class="loop-intro">
+              <h3 id="loop-title">Who owns the control loop?</h3>
+              <p>Your coding harness or script chooses which tool to call next. Inside <code>centaur_plan</code> and <code>centaur_implement</code>, centaur’s code defines the steps, the branches between them and the retry limits.</p>
+              <p><strong>The topology is deterministic. The traversal is conditional. The judgment is probabilistic.</strong></p>
+              <p>In <code>centaur_implement</code>, the reviewer judges whether the code meets the acceptance criteria. If it requests changes, centaur checks the retry limit. Once retries run out, centaur commits any changes locally and reports unresolved findings.</p>
+              <a class="text-link" href="https://demianbrecht.com/posts/the-division-of-the-local-harnesses/#who-owns-the-control-loop">The division of the local harnesses<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+            </div>
+            <div class="steer-scenarios" role="group" aria-label="Compare two example runs of centaur_implement" hidden>
+              <button type="button" class="steer-scenario" aria-pressed="false">First-pass approval</button>
+              <button type="button" class="steer-scenario" aria-pressed="true">Changes requested</button>
+            </div>
+            <div class="loop-player" hidden>
+              <div class="loop-step" role="status" aria-atomic="true">
+                <span class="steer-count"></span>
+                <p></p>
+              </div>
+              <div class="steer-controls">
+                <button type="button" class="steer-play"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Play</span></button>
+                <button type="button" class="steer-back"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>Back</button>
+                <button type="button" class="steer-next"><span>Next step</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
+              </div>
+              <details>
+                <summary>Try different models by role<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+                <p>Each role can use a different model. Try switching the letters in this example. The steps and retry limits stay the same.</p>
+                <div class="loop-models">
+                  <label>Test author<select data-role="author"></select></label>
+                  <label>Implementer<select data-role="implement"></select></label>
+                  <label>Reviewer<select data-role="review"></select></label>
+                </div>
+              </details>
+            </div>
+          </div>
+          <figure class="drawing" id="topology-art" aria-label="After checkout, the test author runs if the plan requires tests. The implementer and reviewer follow. A retry returns to the test decision. Otherwise centaur commits any changes locally."></figure>
+        </section>
       </div>
     </section>
     <section class="section chapter security" id="security">
       <div class="shell split reverse">
         <div class="chapter-text">
-          <div class="section-id"><span>05</span> Security</div>
+          <div class="section-id"><span>07</span> Security</div>
           <h2>Limits the kernel <br>can <em>enforce.</em></h2>
           <p>Each agent turn gets a fresh sandbox. centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
           <ol class="key">
@@ -200,15 +329,32 @@
     <section class="section chapter observability" id="observability">
       <div class="shell split">
         <div class="chapter-text">
-          <div class="section-id"><span>06</span> Observability</div>
+          <div class="section-id"><span>08</span> Observability</div>
           <h2>See what <em>ran.</em></h2>
-          <p>Check where a task stalled, how long a tool ran or how many tokens an agent used.</p>
+          <p>Follow a task from an MCP tool call down to individual agent turns and, if you enable message history, the prompts and responses behind each turn.</p>
           <h3>SQLite <small>Built in</small></h3>
-          <p><code>state.db</code> holds tasks, requirements and plans. <code>toollog.db</code> records calls, results and agent turns. Full message history is off by default.</p>
+          <p><code>state.db</code> holds tasks, requirements, plans and repo guides. Three linked tables in <code>toollog.db</code> tell you how the work unfolded.</p>
+          <ol class="key">
+            <li><b>Tool calls · <code>toollog</code></b><p>Look up a task ID to see which tools ran, how long they took and what they returned.</p></li>
+            <li><b>Agent turns · <code>turnlog</code></b><p>Inspect each agent’s model, token usage and sandbox settings, including allowed hosts, loopback ports and build configuration. Check diagnostics for reported denials.</p></li>
+            <li><b>Messages · <code>messagelog</code></b><p>Read requests, responses and tool results in order. Full message history is off by default and can contain sensitive code and prompts.</p></li>
+          </ol>
+          <p>Use <code>centaur_reflect</code> to compare token usage and sandbox denials with the pull request outcome.</p>
           <details>
             <summary>Query the last 10 calls<svg class="icon"><use href="#plus"/></svg></summary>
             <p>After preflight, run this with <code>sqlite3</code>. Adjust the path if you changed <code>state_dir</code>.</p>
             <div id="sqlite"></div>
+          </details>
+          <details>
+            <summary>Inspect a task’s sandbox and agent turns<svg class="icon"><use href="#plus"/></svg></summary>
+            <p>Replace <code>CLI-42</code> with your task ID. Each row shows one agent turn, its parent call, sandbox policy, diagnostics and retained message count. The host list describes network permissions. Actual connections can differ.</p>
+            <div id="turn-query"></div>
+          </details>
+          <details>
+            <summary>Enable message history for reflection<svg class="icon"><use href="#plus"/></svg></summary>
+            <p>To keep seven days of messages, set this in <code>config.toml</code> and restart the MCP server before your next run. Setting it back to zero clears retained messages on the next cleanup.</p>
+            <div id="retention"></div>
+            <p>With retained messages, <code>centaur_reflect</code> can also flag repeated work inside a turn.</p>
           </details>
           <h3>Arize Phoenix <small>Optional</small></h3>
           <p>Follow an agent turn through its model requests and tool calls in a local trace.</p>
@@ -223,12 +369,12 @@
             <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>. To stop Phoenix, run <code>docker compose down</code>. The Docker volume keeps your traces.</p>
           </details>
         </div>
-        <figure class="drawing" id="records" aria-label="A local run writes to SQLite. Optional tracing sends agent spans to Phoenix on localhost."></figure>
+        <figure class="drawing" id="records" aria-label="SQLite links tool calls to agent turns, sandbox details and optional messages. Optional tracing sends agent spans to Phoenix on localhost."></figure>
       </div>
     </section>
     <section class="section toolchains" id="toolchains">
       <div class="shell">
-        <div class="section-id"><span>07</span> Build environment</div>
+        <div class="section-id"><span>09</span> Build environment</div>
         <h2>Supported <em>toolchains.</em></h2>
         <p class="section-summary">centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
         <table>
@@ -263,7 +409,7 @@
     </section>
     <section class="section faq" id="faq">
       <div class="shell">
-        <div class="section-id"><span>08</span> FAQ</div>
+        <div class="section-id"><span>10</span> FAQ</div>
         <div class="faq-grid">
           <h2>Common <em>questions.</em></h2>
           <div>
@@ -282,6 +428,10 @@
             <details>
               <summary>Can I use local models for every agent?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
               <p>Yes. Point gateway mode at a local OpenAI-compatible chat server, set the gateway key and choose models the server provides. For localhost, add the server’s port to <code>loopback_ports</code> under <code>[sandbox]</code>. Configure your coding client separately.</p>
+            </details>
+            <details>
+              <summary>When does centaur explore my repo again?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+              <p>By default, centaur saves a <a href="#agents">repo guide</a> after discovery. On a new task, it uses the guide to prepare the checkout. The test author, implementer and verifier can use the same guide. If your build changes, pass <code>rediscover=true</code> to <code>centaur_implement</code> to refresh it. Set <code>discover_cache = false</code> under <code>[implement]</code> to run discovery every time.</p>
             </details>
             <details>
               <summary>What happens if a task fails halfway through?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>

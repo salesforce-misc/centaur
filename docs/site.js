@@ -101,6 +101,9 @@
     </div>`
   }
 
+  const referenceConfig = $("reference-config")
+  referenceConfig.innerHTML = codeBlock("config.toml", referenceConfig.textContent)
+
   const setup = [
     {
       title: "Install centaur",
@@ -125,10 +128,10 @@
     },
     {
       title: "Connect your harness",
-      intro: "Using Claude Code? Register centaur in your Python project, then launch Claude from the same terminal so it inherits your key.",
-      language: "Terminal",
+      intro: "Configure your MCP client to run <code>centaur mcp</code> over stdio. Make <code>OPENROUTER_API_KEY</code> available to the server process.",
+      language: "Claude Code example",
       code: "claude mcp add centaur -- centaur mcp\nclaude",
-      note: "For another MCP client, use <code>centaur mcp</code> over stdio and make <code>OPENROUTER_API_KEY</code> available to the server process."
+      note: "In this example, launch the client from the same terminal where you set the key so the server inherits it."
     },
     {
       title: "Check your setup",
@@ -232,29 +235,35 @@
   // This is an illustrated example. Each tool link opens its entry on this page.
   const stages = [
     {
-      name: "Plan", client: "Claude Code", tool: "plan",
-      title: "Start with a request",
-      text: "Ask Claude Code to create CLI-42 and plan the new flag. Once the plan is approved, close the chat. centaur keeps the requirements and plan."
+      name: "Plan", output: "Criteria", tool: "plan",
+      title: "Give each requirement an ID",
+      text: "Create the manifest for CLI-42 and ask for a plan. centaur gives each acceptance criterion a stable ID for this task. The planner and its reviewer work from both criteria.",
+      firstCriterion: "Print the forecast as JSON on request. Keep plain text as the default.",
+      criterion: "With --json, even a timeout must produce valid JSON."
     },
     {
-      name: "Build", client: "Codex", tool: "implement",
-      title: "Pick up the approved plan",
-      text: "Tell Codex to implement CLI-42. centaur loads the plan, writes the code and tests, and commits the change on a local branch."
+      name: "Build", output: "Code & tests", tool: "implement",
+      title: "Implement the approved plan",
+      text: "Ask your harness to implement CLI-42. The test author, implementer and reviewer get the same saved criteria that the planner used.",
+      criterion: "A reviewer catches a plain text timeout. The next pass adds a regression test and fixes the handler."
     },
     {
-      name: "Verify", client: "MCP script", tool: "verify",
-      title: "Let a script check the work",
-      text: "Your script asks centaur to verify CLI-42 against the requirements. If the verdict isn’t a pass, the script stops and shows you what to take back to Codex."
+      name: "Verify", output: "Evidence", tool: "verify",
+      title: "Check every ID against the evidence",
+      text: "Ask for verification. centaur matches verdicts to the saved criteria by ID. See what happens if the verifier reports a pass but skips one criterion.",
+      firstCriterion: "Met. The forecast parses as JSON with the flag. Default output is unchanged.",
+      criterion: "Met. A JSON parser accepts the error output from a simulated timeout."
     },
     {
-      name: "Land", client: "Claude Code", tool: "land",
+      name: "Land", output: "Pull request", tool: "land",
       title: "Review the result and open a PR",
-      text: "Back in Claude Code, ask for the latest verdict and review the diff. When you’re ready, ask it to land CLI-42. centaur pushes the branch and opens a pull request."
+      text: "Review the diff and the verification results for CLI-42. When you’re ready, ask your harness to land the change. centaur pushes the branch and opens a pull request.",
+      criterion: "After a passing run, the PR checklist shows the timeout requirement checked off under its original ID."
     }
   ]
   const handoffPanel = $("handoff-panel")
   const showStage = tabs($("handoff-tabs"), handoffPanel,
-    stages.map(s => `<strong>${s.name}</strong><span>${s.client}</span>`),
+    stages.map(s => `<strong>${s.name}</strong><span>${s.output}</span>`),
     i => {
       const stage = stages[i]
       const last = i === stages.length - 1
@@ -263,18 +272,53 @@
         <div>
           <h3>${stage.title}</h3>
           <p>${stage.text}</p>
+          ${stage.firstCriterion ? `<p class="criterion"><code>AC-1</code> ${stage.firstCriterion}</p>` : ""}
+          <p class="criterion"><code>AC-2</code> <span>${stage.criterion}</span></p>
+          ${stage.tool === "verify" ? `<div class="verify-example">
+            <strong role="status">Verification passes</strong>
+            <button type="button">Omit AC-2 verdict</button>
+          </div>` : ""}
           <a class="source" href="#tools"><code>centaur_${stage.tool}</code> ${icon("arrow")}</a>
+          ${stage.tool === "implement" ? `<a class="source" href="#agents">See inside the build ${icon("arrow")}</a>` : ""}
         </div>
         <button type="button" class="next">${last ? "Start over" : "Next step"} ${icon("arrow")}</button>`
       handoffPanel.querySelector("a").onclick = () => {
         openTool(tools.findIndex(tool => tool.id === stage.tool))
       }
-      handoffPanel.querySelector("button").onclick = () => showStage(last ? 0 : i + 1, true)
+      handoffPanel.querySelector(".next").onclick = () => showStage(last ? 0 : i + 1, true)
+      const example = handoffPanel.querySelector(".verify-example")
+      if (example) {
+        const toggle = example.querySelector("button")
+        let missing = false
+        toggle.onclick = () => {
+          missing = !missing
+          handoffPanel.querySelector(".criterion span").textContent = missing
+            ? "Unmet. centaur found no verdict for this ID in the verifier’s response."
+            : stage.criterion
+          example.querySelector("strong").textContent = missing ? "Verification fails" : "Verification passes"
+          toggle.textContent = missing ? "Restore AC-2 verdict" : "Omit AC-2 verdict"
+        }
+      }
     }
   )
   document.querySelector(".handoff").hidden = false
 
   $("sqlite").innerHTML = codeBlock("Terminal", 'sqlite3 -readonly -header -column \\\n  "${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" \\\n  \'SELECT tool, manifest_id AS task, status, duration_ms\n   FROM toollog ORDER BY id DESC LIMIT 10;\'')
+  $("turn-query").innerHTML = codeBlock("Terminal", `sqlite3 -readonly -line \\
+  "\${XDG_STATE_HOME:-$HOME/.local/state}/centaur/toollog.db" <<'SQL'
+SELECT t.tool, t.tool_uuid, r.turn_uuid,
+       coalesce(json_extract(r.attributes, '$.stage'),
+                json_extract(r.attributes, '$.agent')) AS role,
+       r.model, r.total_tokens, r.duration_ms,
+       r.sandbox,
+       json_extract(r.attributes, '$.diagnostics') AS diagnostics,
+       (SELECT count(*) FROM messagelog m
+        WHERE m.turn_uuid = r.turn_uuid) AS messages
+FROM toollog t JOIN turnlog r USING (tool_uuid)
+WHERE t.manifest_id = 'CLI-42'
+ORDER BY r.id;
+SQL`)
+  $("retention").innerHTML = codeBlock("config.toml", "[toollog]\nmessage_retention_days = 7")
   const compose = `services:
   phoenix:
     image: arizephoenix/phoenix:latest

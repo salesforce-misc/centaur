@@ -14,7 +14,7 @@ window.centaurTools = [
     id: "manifest_create",
     title: "Define the change",
     summary: "A manifest ties one task to one repository. Give it a task ID, a base branch and a clear definition of done.",
-    prompt: "Create a centaur manifest for CLI-42 on main in git@github.com:acme/weather-cli.git. Add --json to the CLI. Require valid JSON and keep the default text output.",
+    prompt: "Create a centaur manifest for CLI-42 on main in git@github.com:acme/weather-cli.git. Add --json to the CLI. Save two acceptance criteria in order. First, print the forecast as JSON when requested and keep plain text as the default. Second, with --json, even a timeout must produce valid JSON.",
     stages: [
       { label: "Validate inputs", detail: "Check the task ID, repository URL and base branch.", icon: "check" },
       { label: "Bind the task", detail: "Save the repository and branch locally. The task ID names the work branch.", icon: "branch" },
@@ -25,7 +25,7 @@ window.centaurTools = [
     id: "plan",
     title: "Design the change",
     summary: "Draft a plan against the code, revise it with feedback or approve it. Implementation starts only when you call it.",
-    prompt: "Plan CLI-42. Look for an existing output formatter and show me how you’d test both output modes.",
+    prompt: "Plan CLI-42. Show how you’ll test the forecast in both modes for AC-1 and simulate a timeout for AC-2.",
     stages: [
       { label: "Read the repo", detail: "Give the planner the task criteria and a read-only checkout.", icon: "repo" },
       { label: "Draft and review", detail: "A reviewer can approve the draft or send findings back to the planner.", icon: "model" },
@@ -36,9 +36,9 @@ window.centaurTools = [
     id: "implement",
     title: "Build the approved plan",
     summary: "Work on an isolated local branch. Call the tool again with review feedback to continue on the same task.",
-    prompt: "Implement the approved plan for CLI-42. Use pytest to cover --json and the existing text output. Keep the commit local.",
+    prompt: "Implement the approved plan for CLI-42. Use pytest to cover AC-1 and AC-2. Keep the commit local.",
     stages: [
-      { label: "Open the checkout", detail: "Check plan approval and prepare the task’s build and test environment.", icon: "repo" },
+      { label: "Prepare the checkout", detail: "Discover how the repo builds and runs tests, or reuse its saved guide.", icon: "repo" },
       { label: "Code and review", detail: "Write tests when required, implement the change and review the diff.", icon: "code" },
       { label: "Commit locally", detail: "centaur commits the changes on the task branch and reports open findings.", icon: "branch" },
     ],
@@ -47,7 +47,7 @@ window.centaurTools = [
     id: "verify",
     title: "Check the results",
     summary: "Run the project’s checks and see evidence for each acceptance criterion. You decide whether the results are good enough to land.",
-    prompt: "Verify CLI-42. Show the test results and check that piping --json into a JSON parser works.",
+    prompt: "Verify CLI-42. Show the verdict and evidence for each criterion. For AC-2, pipe the timeout output into a JSON parser.",
     stages: [
       { label: "Load the change", detail: "Open the task checkout or reconstruct it from a pull request.", icon: "branch" },
       { label: "Run checks", detail: "Run the repository’s own checks in an isolated environment.", icon: "terminal" },
@@ -80,7 +80,7 @@ window.centaurTools = [
     id: "manifest_update",
     title: "Revise the requirements",
     summary: "Change the description or acceptance criteria while keeping the same repository and branch. Revise the plan separately.",
-    prompt: "Update CLI-42. Keep both existing criteria and add one requiring errors to go to stderr so stdout stays valid JSON.",
+    prompt: "Update CLI-42. Keep AC-1 and AC-2 and add a criterion requiring a nonzero exit code on timeout.",
     stages: [
       { label: "Load the task", detail: "Find the active manifest and its current requirements.", icon: "search" },
       { label: "Match criteria", detail: "Keep the IDs of unchanged criteria and give new ones fresh IDs.", icon: "document" },
