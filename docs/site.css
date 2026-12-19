@@ -81,7 +81,7 @@ code {font: .86em/1.45 var(--mono); letter-spacing: -.025em}
 #theme-toggle {display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair)}
 #theme-toggle:hover {color: var(--rust); border-color: currentColor; background: var(--wash)}
 .wordmark {letter-spacing: -.063em; line-height: 1; font-size: 1.85rem; font-weight: 750; color: var(--ink)}
-nav {gap: clamp(15px, 6vw - 51px, 34px)}
+nav {gap: clamp(11px, 5vw - 49px, 23px)}
 nav a, .repo-link {font-size: .93rem; font-weight: 550; letter-spacing: -.012em}
 nav a[aria-current] {color: var(--rust)}
 .repo-link {gap: 9px; font-weight: 650}
@@ -139,6 +139,7 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 .section-id span {color: var(--rust); font-weight: 600; display: inline-flex; gap: 13px; align-items: center}
 .section-id span::after {content: ""; width: 33px; height: 1px; background: var(--orange)}
 .workflow .section-summary {max-width: 44em}
+.portability {margin-top: 20px; max-width: 60em; font-size: .97rem}
 .handoff {margin-top: 34px}
 .handoff-view {overflow: hidden; display: flex; justify-content: center}
 #handoff-art {flex: none; width: 100%}
@@ -172,6 +173,183 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 #handoff-panel .source:hover {color: var(--ink)}
 #handoff-panel .source .icon {transform: rotate(90deg)}
 #handoff-panel .next {flex: none}
+#handoff-panel .source + .source {margin-left: 16px}
+#handoff-panel .criterion {display: flex; gap: 12px; align-items: baseline; margin: 13px 0}
+#handoff-panel .criterion code, .agents code, .workflow code {white-space: nowrap}
+.verify-example {display: flex; gap: 6px 18px; flex-wrap: wrap; margin-bottom: 10px; font-size: .94rem}
+.verify-example button {color: var(--rust); text-decoration: underline; text-underline-offset: 3px}
+#handoff-panel .criterion code, .inside-panel p code {
+  color: var(--rust); background: color-mix(in srgb, var(--orange) 10%, transparent); padding: 2px 5px;
+}
+
+/* The active turn moves between sandboxes. The checkout and guide stay in view. */
+.inside-grid {display: grid; grid-template-columns: 35% 61%; justify-content: space-between; row-gap: 22px}
+.inside-intro h2 em {display: block}
+.inside-memory {margin: 0; align-self: start}
+.inside-memory div {border-top: 1px solid var(--hair); padding: 13px 0}
+.inside-memory dt {font-weight: 650; letter-spacing: -.02em}
+.inside-memory dd {margin: 3px 0 0; color: var(--ink-2); font-size: .96rem; line-height: 1.5; text-wrap: pretty}
+#inside-demo {
+  grid-area: 1 / 2 / 3 / 3; align-self: center; border: 1px solid var(--hair);
+  border-radius: 10px; background: var(--wash); padding: clamp(16px, 2.2vw, 32px);
+}
+.inside-bar, .inside-play, .inside-next, .inside-records>div {display: flex; align-items: center; gap: 8px}
+.inside-bar {justify-content: space-between; margin: -6px 0 18px}
+.inside-bar code {font-weight: 600; overflow-wrap: anywhere}
+.inside-play, .inside-next {min-height: 44px; font-weight: 600; font-size: .94rem}
+.inside-play {color: var(--rust)}
+.inside-play:hover {color: var(--ink)}
+.inside-stations {display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 1.8%}
+.inside-station {border: 1px dashed var(--art-metal); border-radius: 5px; padding: 8px 0 13px}
+.inside-station:hover {border-color: var(--ink)}
+.inside-station[aria-pressed=true] {border: 1px solid var(--ink); background: var(--paper); box-shadow: inset 0 3px var(--orange)}
+.inside-station svg {width: 100%; height: auto; margin: 0 auto 4px}
+.inside-station[aria-pressed=false] svg {transform: scale(.88); opacity: .62; filter: grayscale(1)}
+.inside-station strong {display: block; font-size: clamp(.86rem, 1.24vw, 1.08rem); letter-spacing: -.025em}
+.inside-station span {display: block; color: var(--ink-2); font: .76rem/1.6 var(--mono)}
+.inside-track {height: 36px; position: relative; margin: 0 11.825%; border-inline: 1px solid var(--art-metal)}
+.inside-track::before {content: ""; position: absolute; inset: 50% 0 auto; border-top: 1px solid var(--art-metal)}
+.inside-track i {
+  position: absolute; top: 50%; left: calc(var(--station) * 100% / 3);
+  transform: translate(-50%,-50%); background: var(--orange); color: #24241f; border: 1px solid;
+  font: 650 .74rem/1.6 var(--mono); padding: 0 8px; white-space: nowrap;
+  box-shadow: 0 2px 0 #24241f; border-radius: 2px;
+}
+.inside-records {
+  display: grid; grid-template-columns: 1fr 1fr; background: var(--art-ink); color: var(--art-face);
+  border-radius: 5px; padding: 14px 0; font-size: .88rem;
+}
+.inside-records>div {padding-inline: 16px; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px}
+.inside-records>div+div {border-left: 1px solid var(--art-metal)}
+.inside-records strong {font-weight: 600; color: inherit}
+.inside-records span {font: .78rem/1.5 var(--mono)}
+.inside-panel {margin-top: 22px}
+.inside-panel small {font: .78rem/1.5 var(--mono); color: var(--rust); letter-spacing: .05em; text-transform: uppercase}
+.inside-panel h3 {margin: 6px 0}
+.inside-panel p {font-size: 1rem}
+.inside-panel>div {min-height: 153px}
+@media (min-width: 1051px) and (max-width: 1140px) {
+  .inside-panel>div {min-height: 180px}
+}
+.inside-next {margin: 10px 0 0 auto; padding: 0 18px; border-radius: 5px; background: var(--ink); color: var(--paper)}
+.inside-next:hover {background: var(--rust)}
+#inside-demo[data-step="3"] .inside-next .icon {transform: rotate(180deg)}
+@media (prefers-reduced-motion: no-preference) {
+  .inside-station svg {transition: transform .35s, opacity .35s, filter .35s}
+  .inside-track i {transition: left .55s cubic-bezier(.2,.72,.25,1)}
+  .inside-panel h3, .inside-panel p {animation: turn-in .35s ease-out}
+  @keyframes turn-in {from {opacity: 0; transform: translateY(5px)}}
+}
+@media (max-width: 1050px) {
+  .inside-grid {grid-template-columns: minmax(0,1fr)}
+  .inside-intro h2 em {display: inline}
+  .inside-intro .section-summary {max-width: 45em}
+  #inside-demo {grid-area: auto}
+  .inside-memory {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4%}
+  .inside-station svg {max-width: 148px}
+}
+@media (max-width: 720px) {
+  .inside-memory {display: block}
+  .inside-station span {font-size: .68rem}
+  .inside-records>div {flex-direction: column; align-items: start; justify-content: start}
+  .inside-panel>div {min-height: 185px}
+}
+@media (max-width: 580px) {
+  #inside-demo {padding: 13px; margin-inline: -3vw}
+  .inside-bar {margin: 0 0 10px}
+  .inside-bar code {font-size: clamp(.68rem,3vw,.86rem)}
+  .inside-station {padding: 6px 0 8px}
+  .inside-station strong {font-size: clamp(.68rem,2.95vw,.9rem); letter-spacing: -.04em}
+  .inside-station span {display: none}
+  .inside-track {height: 30px}
+  .inside-track i {font-size: .68rem; padding: 0 5px}
+  .inside-records {padding: 10px 0; font-size: .8rem}
+  .inside-records>div {padding-inline: 10px}
+  .inside-panel {margin-top: 14px}
+  .inside-panel h3 {font-size: 1.18rem}
+  .inside-panel p {font-size: .94rem}
+  .inside-panel>div {min-height: 210px}
+  #handoff-panel .source + .source {display: flex; width: fit-content; margin: 8px 0 0}
+}
+@media (max-width: 365px) {
+  .inside-station strong {font-size: .64rem}
+  .inside-panel>div {min-height: 235px}
+}
+/* The harness chooses the next call. Highlight its route and any attached context. */
+.steering .section-summary {max-width: 45em}
+.steer-scenarios {display: flex; gap: 4%; margin-top: 28px; border-bottom: 1px solid var(--hair)}
+.steer-scenario {padding: 13px 0; font-weight: 600; line-height: 1.3; letter-spacing: -.015em}
+.steer-scenario:hover, .steer-scenario[aria-pressed=true] {color: var(--rust)}
+.steer-scenario[aria-pressed=true] {box-shadow: inset 0 -3px var(--orange)}
+.steer-stage {display: grid; grid-template-columns: 51% 44%; align-items: center; justify-content: space-between; margin: 32px 0}
+#steer-art .caption {font-size: 23px}
+#steer-art .annotation {font-size: 18px}
+.steer-live, .steer-envelope {display: none}
+.steer-machine, .steer-host>svg {filter: grayscale(1); opacity: .6}
+#steering-demo[data-station=harness] .steer-host>svg,
+.steer-port.current .steer-machine {filter: none; opacity: 1}
+#steering-demo[data-station=harness] .steer-host .caption,
+.steer-port.current .caption {fill: var(--rust); text-decoration: underline}
+.steer-port.current .steer-live {display: inline}
+[data-context=true] .steer-port.current .steer-envelope {
+  display: inline; offset-distance: 100%; offset-rotate: 0deg;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .steer-machine, .steer-host>svg {transition: filter .35s, opacity .35s}
+  .steer-port.current .steer-envelope {animation: deliver 1.15s ease-in-out}
+  @keyframes deliver {from {offset-distance: 0%} to {offset-distance: 100%}}
+}
+.steer-story {min-width: 0}
+.steer-count, .steer-label {display: block; font: 500 .77rem/1.45 var(--mono); letter-spacing: .075em; text-transform: uppercase; color: var(--rust)}
+.steer-title {margin: 10px 0 6px; font-size: clamp(1.32rem, 2.15vw, 1.75rem)}
+.steer-body {min-height: 4.75em; font-size: 1rem}
+.steer-example {background: var(--wash); border-left: 3px solid var(--orange); padding: 16px 20px; margin: 15px 0; min-height: 170px}
+.steer-example pre {padding: 9px 0 0; line-height: 1}
+.steer-code {font: .87rem/1.45 var(--mono); font-variant-ligatures: none}
+[data-station=harness] .steer-code {font: 500 1.06rem/1.45 var(--sans); letter-spacing: -.01em}
+.steer-controls, .steer-controls button {display: flex; align-items: center; gap: 7px}
+.steer-controls button {font-size: .95rem; font-weight: 600; min-height: 44px; padding-inline: 7px}
+.steer-play {margin-right: auto; color: var(--rust)}
+.steer-play:hover {color: var(--ink)}
+.steer-back:disabled {opacity: .45}
+.steer-back:not(:disabled):hover {color: var(--rust)}
+.steer-back .icon {transform: rotate(180deg)}
+.steer-controls .steer-next {border-radius: 5px; padding-inline: 16px; color: var(--paper); background: var(--ink)}
+.steer-next:hover {background: var(--rust)}
+.steer-note {display: flex; align-items: center; justify-content: space-between; gap: 24px; border-top: 1px solid var(--hair); padding-top: 22px}
+.steer-note p {font-size: 1rem; max-width: 48em}
+.steer-note .text-link {flex: none}
+#context-repos {margin-top: 34px; padding-top: 40px; border-top: 1px solid var(--hair); scroll-margin-top: 8px}
+#references-title, #loop-title {font: 500 clamp(2.1rem, 3.1vw, 3rem)/1.1 var(--serif); letter-spacing: -.04em}
+#context-repos p {font-size: 1rem; margin-top: 12px}
+#reference-config pre {font-size: .88rem}
+#reference-config .snippet {margin: 16px 0}
+@media (max-width: 780px) {
+  #context-repos {margin-top: 24px; padding-top: 30px}
+  #reference-config pre {font-size: clamp(.72rem, 3.1vw, .88rem); padding: 14px}
+}
+@media (max-width: 960px) {
+  .steer-stage {grid-template-columns: 48% 49%}
+  .steer-note {display: block}
+  .steer-note .text-link {margin-top: 12px}
+  .steer-example {padding: 13px; min-height: 178px}
+}
+@media (max-width: 780px) {
+  .steer-stage {display: block; margin: 20px auto; max-width: 540px}
+  #steer-art {margin: 0 auto 20px; max-width: 440px}
+  .steer-scenarios {gap: 2%; margin-top: 16px}
+  .steer-scenario {flex: 1; font-size: .94rem; text-wrap: balance}
+  .steer-note p {font-size: .94rem}
+}
+@media (max-width: 480px) {
+  .steer-scenario {font-size: .88rem}
+  #steer-art .caption {font-size: 26px}
+  #steer-art .annotation {font-size: 22px}
+  .steer-body {font-size: .94rem}
+  .steer-controls button {padding-inline: 0; font-size: .875rem; gap: 4px}
+  .steer-controls .steer-next {padding-inline: 10px}
+  .steer-code {font-size: .8rem}
+}
 .quickstart {padding-top: clamp(54px, 4.6vw, 76px)}
 .quickstart>.shell::before, .quickstart>.shell::after {top: calc(-1 * clamp(54px, 4.6vw, 76px) - 7px)}
 .quick-grid {display: grid; grid-template-columns: .78fr 1.22fr; gap: 6%; align-items: start}
@@ -212,8 +390,7 @@ pre code {font: inherit}
 .prev .icon {transform: rotate(180deg)}
 .next:hover {color: var(--ink)}
 .section-summary {margin-top: 12px; font-size: 1.1em}
-.tool-grid, .steering {display: grid; grid-template-columns: 278px 1fr}
-.tool-grid {margin-top: 38px; border-block: 1px solid var(--hair)}
+.tool-grid {display: grid; grid-template-columns: 278px 1fr; margin-top: 38px; border-block: 1px solid var(--hair)}
 .tool-rail {border-right: 1px solid var(--hair); padding: 24px 22px 24px 0}
 .tool-tabs {display: grid}
 .tool-tabs button {font: .885rem/1.5 var(--mono); letter-spacing: -.03em; padding: 13px; border-radius: 4px}
@@ -245,11 +422,6 @@ pre code {font: inherit}
 }
 .stations b {font-size: 17px; letter-spacing: -.025em}
 .stations p {margin-top: 5px; font-size: .92rem; line-height: 1.48; max-width: 16em; margin-inline: auto}
-.steering {padding-top: 30px; grid-template-rows: auto 1fr; place-items: start}
-.steering .text-link {margin-top: 10px; color: var(--rust); border-color: currentColor}
-.steering .text-link:hover {color: var(--ink)}
-.steering p {grid-column: 2; grid-row: 1 / 3; padding-left: clamp(30px, 4.7vw, 70px); font-size: 1rem; max-width: 55em}
-.steering q {font-weight: 550; color: var(--ink)}
 .split {display: grid; align-items: center; grid-template-columns: 46% 48%; justify-content: space-between}
 .split.reverse {grid-template-columns: 48% 46%}
 .reverse .chapter-text {order: 2}
@@ -263,9 +435,58 @@ pre code {font: inherit}
 .text-link {display: inline-flex; font-size: 15px; letter-spacing: -.01em; gap: 10px; font-weight: 600; border-bottom: 1px solid var(--ink); padding-bottom: 2px}
 .drawing::before {inset: -6% 0; mask-image: radial-gradient(ellipse, #000, transparent 78%)}
 .drawing>svg {position: relative; width: 100%; height: auto}
+/* One fixed graph, with the selected run traced over it. */
+#control-loop {
+  grid-column: 1 / -1; border-top: 1px solid var(--hair);
+  margin-top: 48px; padding-top: 48px; scroll-margin-top: 8px;
+}
+#loop-title, .loop-intro p:has(strong) {text-wrap: balance}
+.loop-intro p {font-size: 1rem; margin-block: 13px}
+#topology-art {align-self: start; margin-top: 16px}
+#control-loop .steer-scenarios {margin-top: 15px}
+.loop-step {border-left: 3px solid var(--orange); padding: 14px 17px; margin: 18px 0 10px; background: var(--paper)}
+.loop-step p {font-size: 1rem; line-height: 1.45; margin-top: 6px; min-height: 2.9em}
+.loop-models {display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding-bottom: 18px}
+.loop-models label {font-size: .86rem; font-weight: 600}
+.loop-models select {
+  width: 100%; margin-top: 5px; padding: 8px 4px; background: var(--paper);
+  font: 400 1rem var(--sans); border: 1px solid var(--hair); border-radius: 4px;
+}
+#topology-art [data-edge] {--edge-stroke: var(--art-metal)}
+#topology-art [data-edge].visited {--edge-stroke: var(--rust)}
+#topology-art [data-edge].visited>path {stroke-width: 5}
+#topology-art [data-edge].visited .caption {fill: var(--rust)}
+#topology-art [data-node].visited {--node-stroke: var(--rust)}
+#topology-art [data-node].current {--node-fill: var(--orange); --node-stroke: #24241f}
+#topology-art .role-model {display: none; font: 700 23px var(--mono); fill: var(--ink)}
+#control-loop:has(details[open]) .assigned .role-icon {display: none}
+#control-loop:has(details[open]) .assigned .role-model {display: inline}
+#topology-art .current text {fill: #181815}
+@media (prefers-reduced-motion: no-preference) {
+  #topology-art path {transition: fill .25s, stroke .25s}
+}
+@media (max-width: 960px) {
+  .loop-step p {min-height: 4.35em}
+  #control-loop .steer-scenario {font-size: .95rem}
+}
+@media (max-width: 780px) {
+  #control-loop {display: flex; flex-direction: column; align-items: stretch; margin-top: 32px; padding-top: 30px}
+  .loop-copy {display: contents}
+  .loop-player {order: 1}
+  #topology-art {width: 100%; max-width: 420px; margin: 16px auto 0}
+  #control-loop .steer-scenario {font-size: .9rem}
+  .loop-models {gap: 6px}
+  .loop-models label {font-size: .8rem}
+}
+@media (max-width: 365px) {
+  .loop-step p {min-height: 5.8em}
+  .loop-models {grid-template-columns: 1fr}
+  .loop-models label {display: grid; grid-template-columns: 1fr 1fr; align-items: center}
+}
 .observability h3 {display: flex; gap: 12px; margin-block: 28px 0; align-items: center}
 h3 small {font-size: 10px; border: 1px solid #c3c1b5; border-radius: 4px; padding: 3px 6px}
 .observability h3+p {font-size: 16px; margin-top: 8px}
+.observability details+details {margin-top: 0; border-top: 0}
 details {margin-top: 13px; border-block: 1px solid var(--hair); font-size: 15px}
 summary {list-style: none; padding: 11px 5px 11px 0; font-weight: 600}
 summary::-webkit-details-marker {display: none}
@@ -316,12 +537,12 @@ footer .icon {width: 14px}
   h1 {font-size: 6.47vw}
   .actions>* {padding-inline: 15px; gap: 8px}
   .quick-grid {gap: 4%; grid-template-columns: 36% 60%}
-  .tool-grid, .steering {grid-template-columns: 250px 1fr}
+  .tool-grid {grid-template-columns: 250px 1fr}
   .tool-rail {padding-right: 14px}
   .tool-tabs button {font-size: .825rem; padding-inline: 10px}
   .stations b {font-size: 16px}
 }
-@media (max-width: 1100px) {
+@media (max-width: 1220px) {
   :root {--mast: 70px}
   .mast-inner {gap: 20px}
   .wordmark {font-size: 26px}
@@ -330,6 +551,8 @@ footer .icon {width: 14px}
   nav {display: none; background: var(--paper); position: absolute; inset: 100% 0 auto; border-bottom: 1px solid var(--hair); padding: 14px 5% 24px; max-height: calc(100dvh - var(--mast)); overflow: auto}
   nav.open {display: grid; gap: 0}
   nav a {border-top: 1px solid var(--hair); padding-block: 12px; font-size: 1rem}
+}
+@media (max-width: 1100px) {
   .benefits {grid-template-columns: repeat(2, 1fr); gap: 24px 7%}
   .faq-grid {grid-template-columns: 35% 62%}
 }
@@ -340,8 +563,6 @@ footer .icon {width: 14px}
   .actions .outbound {margin-left: 2px}
   .step-panel {min-height: 436px}
   .tool-grid {display: block}
-  .steering {display: block; padding-top: 24px}
-  .steering p {padding: 0; margin-top: 8px}
   .tool-rail {padding: 20px 0 0; border-right: 0}
   .tool-tabs {display: none}
   .tool-picker {display: flex; gap: 17px; align-items: center; font-weight: 600; font-size: 15px}
