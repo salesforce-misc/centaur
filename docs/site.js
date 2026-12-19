@@ -237,7 +237,7 @@
     {
       name: "Plan", output: "Criteria", tool: "plan",
       title: "Give each requirement an ID",
-      text: "Create the manifest for CLI-42 and ask for a plan. centaur gives each acceptance criterion a stable ID for this task. The planner and its reviewer work from both criteria.",
+      text: "Your harness turns an issue, a TODO or a conversation into the CLI-42 manifest. centaur gives each acceptance criterion a stable ID that the planner and reviewer share.",
       firstCriterion: "Print the forecast as JSON on request. Keep plain text as the default.",
       criterion: "With --json, even a timeout must produce valid JSON."
     },

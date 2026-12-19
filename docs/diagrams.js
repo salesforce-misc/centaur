@@ -129,46 +129,35 @@
       caption(4,-4,"CLI-42") + caption(4,23,"AC-1 · AC-2",true)),
     640)
 
-  // The route through the graph can change without moving any of its stations.
-  const nodeInk = "var(--node-stroke, var(--art-ink))"
-  const edgeInk = "var(--edge-stroke, var(--art-ink))"
-  const graphLabel = (x,y,label) => group(`translate(${x} ${y}) scale(1.18)`,caption(0,0,label))
-  function graphNode(key, y, label, symbol) {
-    const outline = symbol ? "M-132-22H132V22H-132Z" : "M-148 0L-123-23H123L148 0L123 23H-123Z"
-    const face = path(outline, "var(--node-fill, var(--art-face))", 2.3, nodeInk)
-    const plate = move(0,4,path(outline,"url(#hatch-topology-art)",1.8,nodeInk))
+  // The dashed bypass skips test authoring. The review loop returns to the test decision.
+  const graphLabel = (x,y,label) => group(`translate(${x} ${y}) scale(1.24)`,caption(0,0,label))
+  function graphNode(y, label, symbol) {
+    const outline = symbol ? "M-132-20H132V20H-132Z" : "M-148 0L-123-21H123L148 0L123 21H-123Z"
     const icon = symbol
-      ? move(-107,0,`<g class="role-icon">${path(symbol,"none",2.7,nodeInk)}</g>` +
-          `<text class="role-model" y="8" stroke="none" text-anchor="middle"></text>` +
-          path("M23-13V13","none",1.4,metal))
+      ? move(-107,0,path(symbol,"none",2.7) + path("M23-13V13","none",1.4,metal))
       : dot(-104,0,4,orange) + dot(104,0,4,orange)
-    return `<g data-node="${key}">` +
-      move(275,y,plate + face + icon + graphLabel(symbol ? 24 : 0,8,label)) + "</g>"
+    return move(250,y,
+      move(0,4,path(outline,"url(#hatch-topology-art)",1.8)) +
+      path(outline,paper,2.3) + icon + graphLabel(symbol ? 24 : 0,8,label))
   }
-  function graphEdge(key, route, x, y, angle, label="") {
-    return `<g data-edge="${key}">` + path(route,"none",3,edgeInk) +
-      group(`translate(${x} ${y}) rotate(${angle})`,path("M-6-10L0 0L6-10Z",edgeInk,1.6,edgeInk)) +
-      label + "</g>"
-  }
-  figure("topology-art", 566,
-    graphEdge("prepare-tests","M275 61V90",275,90,0) +
-    graphEdge("tests-author","M275 144V173",275,173,0,graphLabel(310,167,"Yes")) +
-    graphEdge("tests-implement","M423 117H489Q506 117 506 134V264Q506 281 489 281H411",
-      411,281,90,graphLabel(463,104,"No")) +
-    graphEdge("author-implement","M275 225V255",275,255,0) +
-    graphEdge("implement-review","M275 307V337",275,337,0) +
-    graphEdge("review-retry","M275 389V418",275,418,0) +
-    graphEdge("retry-tests","M127 445H61Q44 445 44 428V134Q44 117 61 117H123",
-      123,117,-90,graphLabel(87,475,"Yes")) +
-    graphEdge("retry-commit","M275 472V501",275,501,0,graphLabel(308,495,"No")) +
-    graphNode("prepare",35,"Prepare checkout","M-12-8H-3L0-5H12V9H-12ZM-12-2H12") +
-    graphNode("tests",117,"Tests required?") +
-    graphNode("author",199,"Test author","M-11-6L-4 0L-11 6M0 6H10") +
-    graphNode("implement",281,"Implementer","M-7-5L-12 0L-7 5M7-5L12 0L7 5M3-9L-3 9") +
-    graphNode("review",363,"Reviewer","M4-2a7 7 0 1 1-14 0a7 7 0 1 1 14 0M2 3L10 11") +
-    graphNode("retry",445,"Retry?") +
-    graphNode("commit",527,"Commit locally","M-12 0H-6M6 0H12M6 0a6 6 0 1 1-12 0a6 6 0 1 1 12 0"),
-    550)
+  const arrowHead = (x,y,angle=0,color=ink) =>
+    group(`translate(${x} ${y}) rotate(${angle})`,path("M-6-9L0 0L6-9Z",color,1.6,color))
+  const retry = "var(--rust)"
+  figure("topology-art", 494,
+    repeat(6, i=>move(250,56 + 72*i,path("M0 0V23", "none", 3) + arrowHead(0,23))) +
+    graphLabel(286,148,"Yes") + graphLabel(284,436,"No") +
+    '<g stroke-width="3">' + dashed("M398 104H450Q467 104 467 121V231Q467 248 450 248H386") + "</g>" +
+    arrowHead(386,248,90) + graphLabel(433,91,"No") +
+    path("M102 392H50Q33 392 33 375V121Q33 104 50 104H98","none",4,retry) +
+    arrowHead(98,104,-90,retry) + graphLabel(67,422,"Yes") +
+    graphNode(32,"Prepare checkout","M-12-8H-3L0-5H12V9H-12ZM-12-2H12") +
+    graphNode(104,"Tests required?") +
+    graphNode(176,"Test author","M-11-6L-4 0L-11 6M0 6H10") +
+    graphNode(248,"Implementer","M-7-5L-12 0L-7 5M7-5L12 0L7 5M3-9L-3 9") +
+    graphNode(320,"Reviewer","M4-2a7 7 0 1 1-14 0a7 7 0 1 1 14 0M2 3L10 11") +
+    graphNode(392,"Retry?") +
+    graphNode(464,"Commit locally","M-12 0H-6M6 0H12M6 0a6 6 0 1 1-12 0a6 6 0 1 1 12 0"),
+    500)
 
   function layerNote(n,x,y,title,note,rise=0) {
     const lead = `M${x} ${y-rise}l${rise*2} ${rise}H399`
@@ -270,28 +259,6 @@
     number(165,34,1) + caption(165,402,"Agent sandbox") + caption(165,425,"Task files + scratch",true) +
     machine("branch","parent",462,383,1.27) +
     number(462,253,3) + caption(462,467,"Host Git"))
-
-  // Reference checkouts are read-only during planning, plan review and discovery.
-  const refLabel = (x, y, text) => group(`translate(${x} ${y}) scale(1.26)`, caption(0,0,text))
-  const references = ["Handbook", "Shared library", "Example service"].map((label,i) => {
-    const x = 104 + 216*i
-    return refLabel(x,26,label) + dashed(`M${x} 147V202`) +
-      machine("repo","reference-"+i,x,117,.96) + dot(x,202,6,orange)
-  })
-  const readers = [["Planning","document"], ["Discovery","search"]].map(([label,icon],i) => {
-    const x = 178 + 284*i
-    return dot(x,202,7,paper) + dot(x,202,3,orange) +
-      dashed(`M${x} 211V246`) + move(x,246,path("M-9-7L0 4L9-7", "none",3)) +
-      machine(icon,"reference-"+icon,x,352,1.13) + refLabel(x,431,label)
-  })
-  figure("references", 444,
-    cable("M104 202H536",false) + references.join("") +
-    move(320,202,
-      path("M-92-23H92V23H-92Z",paper,2) +
-      group("translate(-69 0) scale(.38)",padlock(0,0)) +
-      refLabel(17,8,"Read only")) +
-    readers.join(""), 640)
-
 
   const screen = group("matrix(.86 .42 0 .86 369 205)",
     path("M8 0l19-17h128v104l-19 18H8Z", "url(#hatch-records)",2) +
