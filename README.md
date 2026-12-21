@@ -22,7 +22,7 @@ Because it is local, it is yours. Point it at different models, loosen or tighte
 
 ## Install
 
-Needs macOS or Linux (Debian/Ubuntu, RHEL/Fedora, or another distro on a generic profile), [`uv`](https://docs.astral.sh/uv/getting-started/installation/), `git`, and `gh` (run `gh auth login`).
+centaur is published on PyPI as [`centaur-factory`](https://pypi.org/project/centaur-factory/). It needs macOS or Linux (Debian/Ubuntu, RHEL/Fedora, or another distro on a generic profile), [`uv`](https://docs.astral.sh/uv/getting-started/installation/), `git`, and `gh` (run `gh auth login`).
 
 ```bash
 uv tool install centaur-factory --python 3.12

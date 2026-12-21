@@ -106,7 +106,7 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 .primary {background: var(--ink); color: #fff}
 .primary:hover {background: #3b3934; color: white; transform: translateY(-2px)}
 .pypi {color: #56554e; border: 1px solid #bdbcb2}
-.pypi small {font-size: 12px; font-weight: 550; background: #eae9e1; color: #626159; padding: 2px 7px; border-radius: 4px; letter-spacing: 0}
+.pypi:hover {color: var(--ink); border-color: var(--ink); transform: translateY(-2px)}
 .factory, .drawing {position: relative}
 .factory {isolation: isolate; background: var(--paper); align-self: center; display: grid; justify-items: end}
 .factory img {height: auto; display: block; width: 96%; position: relative; mix-blend-mode: multiply}
@@ -494,7 +494,7 @@ footer .icon {width: 14px}
 [data-theme="dark"] .primary {color: var(--paper)}
 [data-theme="dark"] .primary:hover {background: var(--rust)}
 [data-theme="dark"] .pypi {color: var(--ink-2); border-color: var(--hair)}
-[data-theme="dark"] .pypi small {background: #373730; color: var(--ink-2)}
+[data-theme="dark"] .pypi:hover {color: var(--ink); border-color: var(--ink-2)}
 [data-theme="dark"] .factory img {filter: invert(1) hue-rotate(180deg) contrast(1.08); mix-blend-mode: screen}
 [data-theme="dark"] :is(p, dd, td) code {background: #ffffff12}
 [data-theme="dark"] .snippet {background: #10100f; outline: 1px solid var(--hair)}
@@ -547,7 +547,6 @@ footer .icon {width: 14px}
 }
 @media (min-width: 781px) and (max-width: 900px) {
   .actions>* {white-space: nowrap; padding-inline: 12px}
-  .pypi small {padding-inline: 5px; font-size: 11px}
   .actions .outbound {display: none}
   .actions .icon {width: 19px}
 }
@@ -638,7 +637,6 @@ footer .icon {width: 14px}
   .actions>* {padding-inline: 13px}
   .actions .outbound {display: none}
   .actions .icon {width: 19px}
-  .pypi small {font-size: 11px; padding-inline: 5px}
   .chapter-text h2 br {display: block}
   .key li {padding-left: 32px}
   .key p {font-size: 15px}
