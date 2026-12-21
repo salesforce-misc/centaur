@@ -1,0 +1,72 @@
+name: Publish
+
+# Publishes centaur-factory to PyPI when a GitHub release is published (a release created as
+# published, or a draft that gets published). The release tag must be v<version>, matching
+# project.version in pyproject.toml. Uploads use PyPI trusted publishing (OIDC): no API token is
+# stored in the repo.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # No cache: the uploaded artifacts are built only from this checkout and fresh downloads.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Check the tag matches the project version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::release tag $TAG does not match project version v$version"
+            exit 1
+          fi
+
+      - name: Build
+        run: uv build --no-sources
+
+      - name: Smoke test (wheel)
+        run: uv run --isolated --no-project --with dist/*.whl centaur --help
+
+      - name: Smoke test (sdist)
+        run: uv run --isolated --no-project --with dist/*.tar.gz centaur --help
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/centaur-factory/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

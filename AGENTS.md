@@ -97,3 +97,11 @@ tests/                  one test_<module>.py per module
 1. `make format`
 2. `make check`
 3. Update `README.md` and the relevant docstrings if behaviour or tool signatures changed.
+
+## Releasing
+
+1. Bump `version` in `pyproject.toml`, run `uv lock`, and merge the change to `main`.
+2. Publish a GitHub release from `main` tagged `v<version>` (for example `v0.5.0`).
+
+`.github/workflows/publish.yml` then runs CI, checks the tag matches the version, builds and
+smoke-tests the wheel and sdist, and uploads them to PyPI through trusted publishing.
