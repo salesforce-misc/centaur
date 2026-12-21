@@ -30,7 +30,6 @@
   <script defer src="./diagrams.js"></script>
   <script defer src="./inside.js"></script>
   <script defer src="./steering.js"></script>
-  <script defer src="./topology.js"></script>
   <script defer src="./site.js"></script>
 </head>
 <body id="top">
@@ -58,10 +57,10 @@
         <a href="#workflow">Workflow</a>
         <a href="#agents">Agents</a>
         <a href="#steering">Steering</a>
-        <a href="#quickstart">Quickstart</a>
-        <a href="#tools">MCP tools</a>
         <a href="#architecture">Architecture</a>
         <a href="#security">Security</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#tools">MCP tools</a>
         <a href="#observability">Observability</a>
         <a href="#toolchains">Toolchains</a>
         <a href="#faq">FAQ</a>
@@ -100,7 +99,7 @@
       </div>
       <div>
         <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Cost control</dt>
-        <dd>Pick a model for each role and limit requests per agent turn.</dd>
+        <dd>Set a request budget for each agent and cap review retries.</dd>
       </div>
       <div>
         <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8m7-11v5l3 2"/></svg>Continuity</dt>
@@ -188,30 +187,68 @@
         </div>
         <section id="context-repos" class="split" aria-labelledby="references-title">
           <div>
-            <h3 id="references-title">Give agents a wider view.</h3>
-            <p>What should a timeout error look like? For <code>CLI-42</code>, the planner can check your team’s handbook and see how another service uses the shared error formatter.</p>
-            <p>The planner, plan reviewer and discoverer get read-only access to these repos. They share findings with other agents through the plan and repo guide. Only the target repo changes.</p>
-            <p>Add <code>context_repos</code> at the top of <code>config.toml</code>, before the first section header. Replace these examples with your own repos.</p>
-            <div id="reference-config"><pre><code>context_repos = [
-  "github.com/acme/handbook",
-  "github.com/acme/shared-library",
-  "github.com/acme/example-service"
-]</code></pre></div>
-            <details>
-              <summary>How does centaur access these repos?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-              <p>centaur uses Git on your machine to fetch a shallow copy of each default branch. The examples use SSH. You can also supply clone URLs. If a fetch fails, centaur warns you and skips that repo.</p>
-              <p>The sandbox reads local copies, so you don’t need to add the Git host to <code>egress_allow</code>. Excerpts can still reach your configured model in prompts.</p>
-              <p>Full discovery can consult these repos. If you already have a cached guide, pass <code>rediscover=true</code> to <code>centaur_implement</code> to refresh it.</p>
-            </details>
+            <h3 id="references-title">Reference repositories</h3>
+            <p>For <code>CLI-42</code>, the planner can check your team’s handbook for the timeout format. Set <code>context_repos</code> before the first section in <code>config.toml</code>. The planner, plan reviewer and discoverer get read-only local copies, so the Git host needs no entry in <code>egress_allow</code>. Excerpts can reach your model.</p>
           </div>
-          <figure class="drawing" id="references" aria-label="The handbook, shared library and example service are read-only references for planning, plan review and discovery."></figure>
+          <div id="reference-config"><pre><code>context_repos = [
+  "github.com/acme/handbook",
+  "github.com/acme/shared-library"
+]</code></pre></div>
         </section>
       </div>
     </section>
 
-    <section class="section quickstart" id="quickstart">
+    <section class="section chapter architecture" id="architecture">
+      <div class="shell split">
+        <div class="chapter-text">
+          <div class="section-id"><span>04</span> Architecture</div>
+          <h2>A harness within <br>the <em>harness.</em></h2>
+          <p>centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
+          <ol class="key">
+            <li><b>Outer harness</b><p>Your team writes skills, agent definitions and hooks that guide the work. You connect tools like centaur here.</p></li>
+            <li><b>Inner harness</b><p>The coding tool runs the loop around the language model. It manages context, calls tools and feeds results back to the model.</p></li>
+            <li><b>centaur over MCP</b><p>A single <code>centaur_plan</code> call can run a planner and a reviewer with separate budgets. centaur saves the plan locally and returns it to the caller.</p></li>
+          </ol>
+          <div class="reading">
+            <a class="text-link" href="https://demianbrecht.com/posts/the-harness-within-the-harness/">Read the original essay<svg class="icon"><use href="#external"/></svg></a>
+            <a class="text-link" href="https://martinfowler.com/articles/harness-engineering.html">Harness layers explained<svg class="icon"><use href="#external"/></svg></a>
+          </div>
+        </div>
+        <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
+        <section id="control-loop" class="split" aria-labelledby="loop-title">
+          <div class="loop-intro">
+            <h3 id="loop-title">Who owns the control loop?</h3>
+            <p>Your harness or script chooses the next tool. Inside <code>centaur_plan</code> and <code>centaur_implement</code>, centaur’s code defines the steps, branches and retry limits.</p>
+            <p><strong>The topology is deterministic. The traversal is conditional. The judgment is probabilistic.</strong></p>
+            <p>The reviewer judges whether the code meets the criteria. If it requests changes, centaur checks whether another pass is allowed. Once retries run out, centaur commits any changes locally and reports unresolved findings.</p>
+            <div class="reading">
+              <a class="text-link" href="#agents">Watch the CLI-42 review<svg class="icon up" aria-hidden="true"><use href="#arrow"/></svg></a>
+              <a class="text-link" href="https://demianbrecht.com/posts/the-division-of-the-local-harnesses/#who-owns-the-control-loop">The division of the local harnesses<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
+            </div>
+          </div>
+          <figure class="drawing" id="topology-art" aria-label="After checkout, the test author runs if the plan requires tests. The implementer and reviewer follow. A retry returns to the test decision. Otherwise centaur commits any changes locally."></figure>
+        </section>
+      </div>
+    </section>
+    <section class="section chapter security" id="security">
+      <div class="shell split reverse">
+        <div class="chapter-text">
+          <div class="section-id"><span>05</span> Security</div>
+          <h2>Limits the kernel <br>can <em>enforce.</em></h2>
+          <p>Each agent turn gets a fresh sandbox. centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
+          <ol class="key">
+            <li><b>Files</b><p>Builds can write to the task checkout, scratch space and the repo’s cache. Host tools are read-only.</p></li>
+            <li><b>Network</b><p>The proxy allows model hosts by default. You choose which package hosts to add. Model requests can include code.</p></li>
+            <li><b>Git and credentials</b><p>centaur commits and pushes from outside the sandbox. The proxy adds registry credentials only to allowed downloads.</p></li>
+          </ol>
+          <a class="text-link" href="https://github.com/salesforce-misc/centaur#secure-by-default">See permissions and known limits<svg class="icon"><use href="#external"/></svg></a>
+        </div>
+        <figure class="drawing" id="isolation" aria-label="A sandboxed agent has limited file access and reaches allowed hosts through a proxy. The parent controls Git."></figure>
+      </div>
+    </section>
+
+    <section class="section reference quickstart" id="quickstart">
       <div class="shell">
-        <div class="section-id"><span>04</span> Getting started</div>
         <div class="quick-grid">
           <div class="quick-intro">
             <h2>Quickstart</h2>
@@ -238,12 +275,10 @@
       </div>
     </section>
 
-    <section class="section tools" id="tools">
+    <section class="section reference tools" id="tools">
       <div class="shell">
-        <div class="section-id"><span>05</span> MCP tools</div>
-        <h2>Working with centaur</h2>
-        <p class="section-summary"><strong>Intake is up to your team.</strong> There’s no intake tool in centaur by design. Ask your coding harness to turn an issue from your tracker, a TODO, a chat message or any other brief into a task with <code>centaur_manifest_create</code>.</p>
-        <p class="example-note">These prompts follow <a href="#workflow">the CLI-42 example</a>. Use your own repository and a fresh task ID when you try them.</p>
+        <h2>MCP tools</h2>
+        <p class="section-summary">Explore each tool with a prompt from <a href="#workflow">CLI-42</a>. Use your own repository and a fresh task ID when you try it.</p>
         <div class="tool-grid">
           <div class="tool-rail">
             <div class="tool-tabs" id="tool-tabs" role="tablist" aria-label="centaur MCP tools" aria-orientation="vertical"></div>
@@ -255,127 +290,50 @@
       </div>
     </section>
 
-    <section class="section chapter architecture" id="architecture">
+    <section class="section reference chapter observability" id="observability">
       <div class="shell split">
         <div class="chapter-text">
-          <div class="section-id"><span>06</span> Architecture</div>
-          <h2>A harness within <br>the <em>harness.</em></h2>
-          <p>centaur gives your coding agent a set of tools and runs a harness of its own behind them. A script can call the same tools through the Model Context Protocol (MCP).</p>
-          <ol class="key">
-            <li><b>Outer harness</b><p>Your team writes skills, agent definitions and hooks that guide the work. You connect tools like centaur here.</p></li>
-            <li><b>Inner harness</b><p>The coding tool runs the loop around the language model. It manages context, calls tools and feeds results back to the model.</p></li>
-            <li><b>centaur over MCP</b><p>A single <code>centaur_plan</code> call can run a planner and a reviewer with separate budgets. centaur saves the plan locally and returns it to the caller.</p></li>
-          </ol>
-          <div class="reading">
-            <a class="text-link" href="https://demianbrecht.com/posts/the-harness-within-the-harness/">Read the original essay<svg class="icon"><use href="#external"/></svg></a>
-            <a class="text-link" href="https://martinfowler.com/articles/harness-engineering.html">Harness layers explained<svg class="icon"><use href="#external"/></svg></a>
-          </div>
-        </div>
-        <figure class="drawing" id="layers" aria-label="Team skills and hooks surround the coding tool’s loop around the model. The tool calls centaur’s separate local workflows through the Model Context Protocol (MCP)."></figure>
-        <section id="control-loop" class="split" aria-labelledby="loop-title">
-          <div class="loop-copy">
-            <div class="loop-intro">
-              <h3 id="loop-title">Who owns the control loop?</h3>
-              <p>Your coding harness or script chooses which tool to call next. Inside <code>centaur_plan</code> and <code>centaur_implement</code>, centaur’s code defines the steps, the branches between them and the retry limits.</p>
-              <p><strong>The topology is deterministic. The traversal is conditional. The judgment is probabilistic.</strong></p>
-              <p>In <code>centaur_implement</code>, the reviewer judges whether the code meets the acceptance criteria. If it requests changes, centaur checks the retry limit. Once retries run out, centaur commits any changes locally and reports unresolved findings.</p>
-              <a class="text-link" href="https://demianbrecht.com/posts/the-division-of-the-local-harnesses/#who-owns-the-control-loop">The division of the local harnesses<svg class="icon" aria-hidden="true"><use href="#external"/></svg></a>
-            </div>
-            <div class="steer-scenarios" role="group" aria-label="Compare two example runs of centaur_implement" hidden>
-              <button type="button" class="steer-scenario" aria-pressed="false">First-pass approval</button>
-              <button type="button" class="steer-scenario" aria-pressed="true">Changes requested</button>
-            </div>
-            <div class="loop-player" hidden>
-              <div class="loop-step" role="status" aria-atomic="true">
-                <span class="steer-count"></span>
-                <p></p>
-              </div>
-              <div class="steer-controls">
-                <button type="button" class="steer-play"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Play</span></button>
-                <button type="button" class="steer-back"><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>Back</button>
-                <button type="button" class="steer-next"><span>Next step</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></button>
-              </div>
-              <details>
-                <summary>Try different models by role<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
-                <p>Each role can use a different model. Try switching the letters in this example. The steps and retry limits stay the same.</p>
-                <div class="loop-models">
-                  <label>Test author<select data-role="author"></select></label>
-                  <label>Implementer<select data-role="implement"></select></label>
-                  <label>Reviewer<select data-role="review"></select></label>
-                </div>
-              </details>
-            </div>
-          </div>
-          <figure class="drawing" id="topology-art" aria-label="After checkout, the test author runs if the plan requires tests. The implementer and reviewer follow. A retry returns to the test decision. Otherwise centaur commits any changes locally."></figure>
-        </section>
-      </div>
-    </section>
-    <section class="section chapter security" id="security">
-      <div class="shell split reverse">
-        <div class="chapter-text">
-          <div class="section-id"><span>07</span> Security</div>
-          <h2>Limits the kernel <br>can <em>enforce.</em></h2>
-          <p>Each agent turn gets a fresh sandbox. centaur uses <a href="https://github.com/nolabs-ai/nono">nono</a> to set file permissions through Seatbelt on macOS and Landlock on Linux. The kernel enforces them even if the agent ignores its instructions.</p>
-          <ol class="key">
-            <li><b>Files</b><p>Builds can write to the task checkout, scratch space and the repo’s cache. Host tools are read-only.</p></li>
-            <li><b>Network</b><p>The proxy allows model hosts by default. You choose which package hosts to add. Model requests can include code.</p></li>
-            <li><b>Git and credentials</b><p>centaur commits and pushes from outside the sandbox. The proxy adds registry credentials only to allowed downloads.</p></li>
-          </ol>
-          <a class="text-link" href="https://github.com/salesforce-misc/centaur#secure-by-default">See permissions and known limits<svg class="icon"><use href="#external"/></svg></a>
-        </div>
-        <figure class="drawing" id="isolation" aria-label="A sandboxed agent has limited file access and reaches allowed hosts through a proxy. The parent controls Git."></figure>
-      </div>
-    </section>
-    <section class="section chapter observability" id="observability">
-      <div class="shell split">
-        <div class="chapter-text">
-          <div class="section-id"><span>08</span> Observability</div>
-          <h2>See what <em>ran.</em></h2>
-          <p>Follow a task from an MCP tool call down to individual agent turns and, if you enable message history, the prompts and responses behind each turn.</p>
-          <h3>SQLite <small>Built in</small></h3>
-          <p><code>state.db</code> holds tasks, requirements, plans and repo guides. Three linked tables in <code>toollog.db</code> tell you how the work unfolded.</p>
+          <h2>Observability</h2>
+          <p class="section-summary">Follow a task from a tool call to individual agent turns in three linked SQLite tables in <code>toollog.db</code>.</p>
           <ol class="key">
             <li><b>Tool calls · <code>toollog</code></b><p>Look up a task ID to see which tools ran, how long they took and what they returned.</p></li>
-            <li><b>Agent turns · <code>turnlog</code></b><p>Inspect each agent’s model, token usage and sandbox settings, including allowed hosts, loopback ports and build configuration. Check diagnostics for reported denials.</p></li>
-            <li><b>Messages · <code>messagelog</code></b><p>Read requests, responses and tool results in order. Full message history is off by default and can contain sensitive code and prompts.</p></li>
+            <li><b>Agent turns · <code>turnlog</code></b><p>Check the model, token usage and sandbox settings for each turn, including allowed hosts, loopback ports, build configuration and reported denials.</p></li>
+            <li><b>Messages · <code>messagelog</code></b><p>Inspect requests, responses and tool results in order. Message history is off by default and can contain sensitive code and prompts.</p></li>
           </ol>
-          <p>Use <code>centaur_reflect</code> to compare token usage and sandbox denials with the pull request outcome.</p>
-          <details>
-            <summary>Query the last 10 calls<svg class="icon"><use href="#plus"/></svg></summary>
-            <p>After preflight, run this with <code>sqlite3</code>. Adjust the path if you changed <code>state_dir</code>.</p>
-            <div id="sqlite"></div>
-          </details>
-          <details>
-            <summary>Inspect a task’s sandbox and agent turns<svg class="icon"><use href="#plus"/></svg></summary>
-            <p>Replace <code>CLI-42</code> with your task ID. Each row shows one agent turn, its parent call, sandbox policy, diagnostics and retained message count. The host list describes network permissions. Actual connections can differ.</p>
-            <div id="turn-query"></div>
-          </details>
-          <details>
-            <summary>Enable message history for reflection<svg class="icon"><use href="#plus"/></svg></summary>
-            <p>To keep seven days of messages, set this in <code>config.toml</code> and restart the MCP server before your next run. Setting it back to zero clears retained messages on the next cleanup.</p>
-            <div id="retention"></div>
-            <p>With retained messages, <code>centaur_reflect</code> can also flag repeated work inside a turn.</p>
-          </details>
-          <h3>Arize Phoenix <small>Optional</small></h3>
-          <p>Follow an agent turn through its model requests and tool calls in a local trace.</p>
-          <details>
-            <summary>Run Phoenix with Docker Compose<svg class="icon"><use href="#plus"/></svg></summary>
-            <p>Save <a id="compose-download" download="compose.yaml">compose.yaml</a> in an empty folder. This <a href="https://arize.com/docs/phoenix/self-hosting/deployment-options/docker#sqlite">single-user setup</a> uses localhost without a login. Traces can include prompts, code and responses.</p>
-            <div id="compose"></div>
-            <p>Start Phoenix from that folder with Docker running.</p>
-            <div id="phoenix"></div>
-            <p>Enable tracing in centaur’s <code>config.toml</code> and restart your MCP client.</p>
-            <div id="tracing"></div>
-            <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>. To stop Phoenix, run <code>docker compose down</code>. The Docker volume keeps your traces.</p>
-          </details>
+          <p>Use <code>centaur_reflect</code> to compare a run with its PR outcome, or trace live requests locally with Arize Phoenix.</p>
         </div>
         <figure class="drawing" id="records" aria-label="SQLite links tool calls to agent turns, sandbox details and optional messages. Optional tracing sends agent spans to Phoenix on localhost."></figure>
+        <details class="recipes">
+          <summary>Recipes for SQLite and Arize Phoenix<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>
+          <div class="recipe-grid">
+            <div>
+              <h3>Query the last 10 calls</h3>
+              <p>After preflight, run this with <code>sqlite3</code>. Adjust the path if you changed <code>state_dir</code>. Task definitions, plans and repo guides live separately in <code>state.db</code>.</p>
+              <div id="sqlite"></div>
+              <h3>Inspect a task’s agent turns</h3>
+              <p>Replace <code>CLI-42</code> with your task ID. Each row includes the parent call, sandbox policy, diagnostics and retained message count. The host list shows permissions. Actual connections can differ.</p>
+              <div id="turn-query"></div>
+            </div>
+            <div>
+              <h3>Enable message history for reflection</h3>
+              <p>To keep seven days of messages, set this in <code>config.toml</code> and restart the MCP server. With message history, <code>centaur_reflect</code> can flag repeated work within a turn. Setting retention to zero clears messages on the next cleanup.</p>
+              <div id="retention"></div>
+              <h3>Run Phoenix with Docker Compose</h3>
+              <p>Save <a id="compose-download" download="compose.yaml">compose.yaml</a> in an empty folder. This <a href="https://arize.com/docs/phoenix/self-hosting/deployment-options/docker#sqlite">single-user setup</a> uses localhost without a login. Traces can include prompts, code and responses.</p>
+              <div id="compose"></div>
+              <p>Start Phoenix from that folder with Docker running.</p>
+              <div id="phoenix"></div>
+              <p>Enable tracing in centaur’s <code>config.toml</code> and restart your MCP client.</p>
+              <div id="tracing"></div>
+              <p>Run a plan and open the <code>centaur</code> project at <a href="http://127.0.0.1:6006">127.0.0.1:6006</a>. To stop Phoenix, run <code>docker compose down</code>. The Docker volume keeps your traces.</p>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
-    <section class="section toolchains" id="toolchains">
+    <section class="section reference toolchains" id="toolchains">
       <div class="shell">
-        <div class="section-id"><span>09</span> Build environment</div>
-        <h2>Supported <em>toolchains.</em></h2>
+        <h2>Supported toolchains</h2>
         <p class="section-summary">centaur uses your installed build tools and caches dependencies per repository. Run <code>centaur_preflight</code> to see what it found.</p>
         <table>
           <thead>
@@ -407,11 +365,10 @@
         <p>Allow package hosts in <code>[sandbox.implement]</code> for both builds and verification. <a href="https://github.com/salesforce-misc/centaur#private-registries">Configure private registries</a></p>
       </div>
     </section>
-    <section class="section faq" id="faq">
+    <section class="section reference faq" id="faq">
       <div class="shell">
-        <div class="section-id"><span>10</span> FAQ</div>
         <div class="faq-grid">
-          <h2>Common <em>questions.</em></h2>
+          <h2>Common questions</h2>
           <div>
             <details>
               <summary>Does my source code leave my machine?<svg class="icon" aria-hidden="true"><use href="#plus"/></svg></summary>

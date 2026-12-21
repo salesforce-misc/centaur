@@ -90,7 +90,7 @@ nav a[aria-current] {color: var(--rust)}
 .menu {display: none}
 .hero {position: relative; display: grid; align-items: center; grid-template-columns: 49% 51%; padding-block: clamp(52px, 4.6vw, 80px) clamp(64px, 5.1vw, 88px)}
 .intro {position: relative; z-index: 1}
-.overline, .section-id, h3 small, .prompt>div>span, .snippet-top>span, .step-heading>span {
+.overline, .section-id, .prompt>div>span, .snippet-top>span, .step-heading>span {
   display: flex; align-items: center; gap: 11px; font: 500 12px/1.4 var(--mono);
   text-transform: uppercase; letter-spacing: .085em; color: var(--ink-2);
 }
@@ -127,7 +127,7 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 .benefits .icon {color: var(--rust); stroke-width: 1.7}
 .benefits dd {margin: 8px 0 0; font-size: .94rem; line-height: 1.5; color: var(--ink-2); text-wrap: pretty}
 .section>.shell {position: relative}
-.section>.shell:before, .section>.shell:after {
+.section:not(.reference)>.shell:before, .section:not(.reference)>.shell:after {
   content: ""; position: absolute; top: calc(-1 * clamp(68px, 6.3vw, 102px) - 7px);
   width: 13px; height: 13px; background:
     linear-gradient(#77766e 0 0) center / 100% 1px no-repeat,
@@ -320,12 +320,12 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
 .steer-note p {font-size: 1rem; max-width: 48em}
 .steer-note .text-link {flex: none}
 #context-repos {margin-top: 34px; padding-top: 40px; border-top: 1px solid var(--hair); scroll-margin-top: 8px}
-#references-title, #loop-title {font: 500 clamp(2.1rem, 3.1vw, 3rem)/1.1 var(--serif); letter-spacing: -.04em}
 #context-repos p {font-size: 1rem; margin-top: 12px}
 #reference-config pre {font-size: .88rem}
-#reference-config .snippet {margin: 16px 0}
+#reference-config .snippet {margin: 0}
 @media (max-width: 780px) {
   #context-repos {margin-top: 24px; padding-top: 30px}
+  #reference-config {margin-top: 18px}
   #reference-config pre {font-size: clamp(.72rem, 3.1vw, .88rem); padding: 14px}
 }
 @media (max-width: 960px) {
@@ -350,10 +350,13 @@ h1 {font-size: clamp(56px, 6.15vw, 88px); margin: 35px 0 18px; line-height: .99;
   .steer-controls .steer-next {padding-inline: 10px}
   .steer-code {font-size: .8rem}
 }
-.quickstart {padding-top: clamp(54px, 4.6vw, 76px)}
-.quickstart>.shell::before, .quickstart>.shell::after {top: calc(-1 * clamp(54px, 4.6vw, 76px) - 7px)}
+/* The numbered walkthrough gives way to a compact reference. */
+.section.reference {padding-block: clamp(38px, 4vw, 58px)}
+.reference h2 {font-size: clamp(2.1rem, 3vw, 2.75rem); line-height: 1.1; letter-spacing: -.035em}
+.reference .section-summary, .reference .quick-intro>p {font-size: 1rem; margin-top: 8px}
+.reference .section-summary {max-width: 48em}
 .quick-grid {display: grid; grid-template-columns: .78fr 1.22fr; gap: 6%; align-items: start}
-.quick-intro>p {max-width: 22em; margin-top: 10px; font-size: 1.07em}
+.quick-intro>p {max-width: 22em}
 .model-options {display: grid; grid-template-columns: repeat(3, 1fr); gap: 5%; margin: 36px 0 0; padding-top: 24px; border-top: 1px solid var(--hair)}
 .model-options dt {font-weight: 650; letter-spacing: -.02em}
 .model-options dd {margin: 5px 0 0; color: var(--ink-2); font-size: .94rem; line-height: 1.5; text-wrap: pretty}
@@ -390,12 +393,10 @@ pre code {font: inherit}
 .prev .icon {transform: rotate(180deg)}
 .next:hover {color: var(--ink)}
 .section-summary {margin-top: 12px; font-size: 1.1em}
-.tool-grid {display: grid; grid-template-columns: 278px 1fr; margin-top: 38px; border-block: 1px solid var(--hair)}
+.tool-grid {display: grid; grid-template-columns: 278px 1fr; margin-top: 24px; border-block: 1px solid var(--hair)}
 .tool-rail {border-right: 1px solid var(--hair); padding: 24px 22px 24px 0}
 .tool-tabs {display: grid}
 .tool-tabs button {font: .885rem/1.5 var(--mono); letter-spacing: -.03em; padding: 13px; border-radius: 4px}
-.tools .section-summary {max-width: 50em}
-.example-note {margin-top: 12px; font-size: .96rem}
 .tool-tabs button[aria-selected=true] {background: #ffe3d1; color: #932a04}
 .tool-tabs button:hover:not([aria-selected=true]) {background: var(--wash)}
 .tool-tabs button:focus-visible {position: relative; z-index: 2; outline-offset: 0}
@@ -435,68 +436,40 @@ pre code {font: inherit}
 .text-link {display: inline-flex; font-size: 15px; letter-spacing: -.01em; gap: 10px; font-weight: 600; border-bottom: 1px solid var(--ink); padding-bottom: 2px}
 .drawing::before {inset: -6% 0; mask-image: radial-gradient(ellipse, #000, transparent 78%)}
 .drawing>svg {position: relative; width: 100%; height: auto}
-/* One fixed graph, with the selected run traced over it. */
 #control-loop {
-  grid-column: 1 / -1; border-top: 1px solid var(--hair);
-  margin-top: 48px; padding-top: 48px; scroll-margin-top: 8px;
+  grid-column: 1 / -1; border-top: 1px solid var(--hair); margin-top: 42px;
+  padding-top: 38px; scroll-margin-top: 8px;
 }
-#loop-title, .loop-intro p:has(strong) {text-wrap: balance}
+#loop-title {font: 500 clamp(2.1rem, 3.1vw, 3rem)/1.1 var(--serif); letter-spacing: -.04em; text-wrap: balance}
+.loop-intro p:has(strong) {text-wrap: balance}
 .loop-intro p {font-size: 1rem; margin-block: 13px}
-#topology-art {align-self: start; margin-top: 16px}
-#control-loop .steer-scenarios {margin-top: 15px}
-.loop-step {border-left: 3px solid var(--orange); padding: 14px 17px; margin: 18px 0 10px; background: var(--paper)}
-.loop-step p {font-size: 1rem; line-height: 1.45; margin-top: 6px; min-height: 2.9em}
-.loop-models {display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding-bottom: 18px}
-.loop-models label {font-size: .86rem; font-weight: 600}
-.loop-models select {
-  width: 100%; margin-top: 5px; padding: 8px 4px; background: var(--paper);
-  font: 400 1rem var(--sans); border: 1px solid var(--hair); border-radius: 4px;
-}
-#topology-art [data-edge] {--edge-stroke: var(--art-metal)}
-#topology-art [data-edge].visited {--edge-stroke: var(--rust)}
-#topology-art [data-edge].visited>path {stroke-width: 5}
-#topology-art [data-edge].visited .caption {fill: var(--rust)}
-#topology-art [data-node].visited {--node-stroke: var(--rust)}
-#topology-art [data-node].current {--node-fill: var(--orange); --node-stroke: #24241f}
-#topology-art .role-model {display: none; font: 700 23px var(--mono); fill: var(--ink)}
-#control-loop:has(details[open]) .assigned .role-icon {display: none}
-#control-loop:has(details[open]) .assigned .role-model {display: inline}
-#topology-art .current text {fill: #181815}
-@media (prefers-reduced-motion: no-preference) {
-  #topology-art path {transition: fill .25s, stroke .25s}
-}
+.loop-intro .reading {margin-top: 20px}
+#topology-art {width: 100%; max-width: 430px; margin-inline: auto}
+.observability .chapter-text>p {font-size: 1rem; margin-top: 10px; max-width: 34em}
+.observability .key {margin-block: 14px}
+#records {width: 100%; max-width: 520px; margin-inline: auto}
+.recipes {grid-column: 1 / -1}
+.recipes summary {font-size: 1rem; padding-block: 16px}
+.recipes summary .icon {color: var(--rust)}
+.recipe-grid {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 5%; padding-bottom: 16px}
+.recipe-grid h3 {font-size: 1.1rem; letter-spacing: -.02em; margin: 20px 0 10px}
 @media (max-width: 960px) {
-  .loop-step p {min-height: 4.35em}
-  #control-loop .steer-scenario {font-size: .95rem}
+  .recipe-grid {display: block}
 }
 @media (max-width: 780px) {
-  #control-loop {display: flex; flex-direction: column; align-items: stretch; margin-top: 32px; padding-top: 30px}
-  .loop-copy {display: contents}
-  .loop-player {order: 1}
-  #topology-art {width: 100%; max-width: 420px; margin: 16px auto 0}
-  #control-loop .steer-scenario {font-size: .9rem}
-  .loop-models {gap: 6px}
-  .loop-models label {font-size: .8rem}
+  #control-loop {margin-top: 30px; padding-top: 30px}
+  .loop-intro .reading {flex-direction: column; align-items: start}
 }
-@media (max-width: 365px) {
-  .loop-step p {min-height: 5.8em}
-  .loop-models {grid-template-columns: 1fr}
-  .loop-models label {display: grid; grid-template-columns: 1fr 1fr; align-items: center}
-}
-.observability h3 {display: flex; gap: 12px; margin-block: 28px 0; align-items: center}
-h3 small {font-size: 10px; border: 1px solid #c3c1b5; border-radius: 4px; padding: 3px 6px}
-.observability h3+p {font-size: 16px; margin-top: 8px}
-.observability details+details {margin-top: 0; border-top: 0}
+details {margin-top: 0; border-top: 0}
 details {margin-top: 13px; border-block: 1px solid var(--hair); font-size: 15px}
 summary {list-style: none; padding: 11px 5px 11px 0; font-weight: 600}
 summary::-webkit-details-marker {display: none}
 details[open] summary .icon {transform: rotate(45deg)}
 details .snippet {font-size: 13px; margin: 14px 0}
 details p {margin: 0 0 12px}
-.toolchains .section-summary {max-width: 44em}
-.toolchains table {border-collapse: collapse; margin: 34px 0 22px; width: 100%; text-align: left}
+.toolchains table {border-collapse: collapse; margin: 26px 0 18px; width: 100%; text-align: left}
 .toolchains tr {border-bottom: 1px solid var(--hair)}
-.toolchains :is(th, td) {vertical-align: baseline; padding: 17px 0}
+.toolchains :is(th, td) {vertical-align: baseline; padding: 14px 0}
 .toolchains thead th {font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: .085em; color: var(--muted); padding-block: 0 12px}
 .toolchains th:first-child {width: 17%}
 .toolchains th:nth-child(2) {width: 23%}
@@ -506,7 +479,7 @@ details p {margin: 0 0 12px}
 .faq-grid {display: grid; grid-template-columns: 32% 62%; justify-content: space-between}
 .faq details {margin: 0; border-bottom: 0}
 .faq details:last-child {border-bottom: 1px solid var(--hair)}
-.faq summary {font-size: 1.12rem; letter-spacing: -.02em; padding-block: 19px}
+.faq summary {font-size: 1.04rem; letter-spacing: -.015em; padding-block: 15px}
 .faq summary .icon {color: var(--rust)}
 .faq details p {font-size: 1rem; margin: -3px 0 22px; max-width: 40em}
 footer {border-top: 1px solid var(--hair)}
@@ -527,7 +500,6 @@ footer .icon {width: 14px}
 [data-theme="dark"] .snippet {background: #10100f; outline: 1px solid var(--hair)}
 [data-theme="dark"] .tool-tabs button[aria-selected=true],
 [data-theme="dark"] .tool-picker select {background: #492819; color: #ffb488; border-color: #ab6945}
-[data-theme="dark"] h3 small {border-color: var(--hair)}
 
 @media (max-width: 1140px) {
   .overline .open-source {display: none}
@@ -590,7 +562,7 @@ footer .icon {width: 14px}
   .factory img {width: 97%; max-width: 455px}
   .intro p {max-width: 30em; font-size: clamp(16px, 2.65vw, 18px)}
   .section {padding-block: 53px}
-  .section>.shell:before, .section>.shell:after {top: -60px}
+  .section:not(.reference)>.shell:before, .section:not(.reference)>.shell:after {top: -60px}
   .section-id {margin-bottom: 21px}
   h2 {font-size: clamp(43px, 8.2vw, 59px)}
   .quick-grid, .split, .split.reverse, .faq-grid {display: block}
