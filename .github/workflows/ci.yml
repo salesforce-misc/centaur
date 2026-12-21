@@ -4,6 +4,8 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # publish.yml runs this as its test gate before uploading a release.
+  workflow_call:
 
 permissions:
   contents: read
@@ -22,6 +24,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@v6
         with:
