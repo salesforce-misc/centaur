@@ -155,6 +155,16 @@ async def test_sandbox_policy_reports_configured_profile(tmp_path: Path) -> None
     assert "5432" in policy["detail"]
 
 
+async def test_sandbox_policy_reports_the_proxy_worker_threads(tmp_path: Path) -> None:
+    default = (await _preflight(_settings(tmp_path)))["checks"]
+    configured = (
+        await _preflight(_settings(tmp_path, sandbox=SandboxConfig(proxy_worker_threads=6)))
+    )["checks"]
+    assert isinstance(default, dict) and isinstance(configured, dict)
+    assert "proxy_worker_threads[4]" in default["sandbox_policy"]["detail"]
+    assert "proxy_worker_threads[6]" in configured["sandbox_policy"]["detail"]
+
+
 async def test_sandbox_policy_warns_on_allow_all_egress(tmp_path: Path) -> None:
     sandbox = SandboxConfig(implement=SandboxProfileConfig(allow_all_egress=True))
     report = await _preflight(_settings(tmp_path, sandbox=sandbox))

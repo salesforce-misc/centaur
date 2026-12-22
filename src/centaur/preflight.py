@@ -186,7 +186,8 @@ def _sandbox_policy(settings: Settings) -> CheckResult:
     ``ConfigError`` there). Here we surface the effective envelope so an operator can see what a run
     can reach without starting one, and WARN (not fail) when a profile opens egress entirely — a
     supported escape hatch that should never be silent. Derived hosts (the model backend hosts, plus
-    Phoenix when enabled) are always allowed on top of what is shown.
+    Phoenix when enabled) are always allowed on top of what is shown. The detail also names the
+    shared ``proxy_worker_threads`` cap applied at each nono proxy start.
     """
     try:
         plan = settings.sandbox.resolve("plan")
@@ -199,7 +200,10 @@ def _sandbox_policy(settings: Settings) -> CheckResult:
         ports = ", ".join(str(x) for x in p.loopback_ports) or "none"
         return f"{name}: egress+[{egress}] loopback[{ports}]"
 
-    detail = f"{summary('plan', plan)}; {summary('implement', impl)}"
+    detail = (
+        f"{summary('plan', plan)}; {summary('implement', impl)}; "
+        f"proxy_worker_threads[{impl.proxy_worker_threads}]"
+    )
     if plan.allow_all_egress or impl.allow_all_egress:
         return CheckResult(
             "ready",

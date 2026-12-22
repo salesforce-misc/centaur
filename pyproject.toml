@@ -1,6 +1,6 @@
 [project]
 name = "centaur-factory"
-version = "0.5.0"
+version = "0.5.1"
 description = "A local software factory CLI that serves its tools over MCP."
 readme = "README.md"
 license = "Apache-2.0"

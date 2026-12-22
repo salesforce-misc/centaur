@@ -38,9 +38,11 @@ To update, run `uv tool upgrade centaur-factory`, then restart your client.
 ### Native
 
 ```bash
-centaur configure anthropic \
-  --api-key-command "op read op://Private/anthropic/credential"   # or: openai, openrouter
+centaur configure openrouter \
+  --api-key-command "op read op://Private/openrouter/credential"
 ```
+
+Anthropic and OpenAI are also native providers (`centaur configure anthropic`, `centaur configure openai`).
 
 ### Gateway
 
@@ -53,8 +55,8 @@ centaur configure gateway \
 ### Key from an environment variable
 
 ```bash
-export ANTHROPIC_API_KEY="<your key>"
-centaur configure anthropic
+export OPENROUTER_API_KEY="<your key>"
+centaur configure openrouter
 ```
 
 ### Identity profiles
@@ -216,6 +218,17 @@ To let a build reach a package index, allow its hosts:
 ```toml
 [sandbox.implement]
 egress_allow = ["pypi.org", "files.pythonhosted.org"]
+```
+
+Each runner starts its own nono proxy, and every turn is forked from the process that hosts
+them. `proxy_worker_threads` (default 4, range 1..64) caps each proxy's tokio worker threads:
+centaur sets `TOKIO_WORKER_THREADS` to it only while each proxy starts, overriding an exported
+value without changing it. Lower it if proxy start or a turn's fork fails on a many-core host;
+raise it only if a build turn's downloads are bound by the proxy.
+
+```toml
+[sandbox]
+proxy_worker_threads = 4
 ```
 
 Centaur reads host credentials in the parent. The proxy attaches them only to GET and HEAD
