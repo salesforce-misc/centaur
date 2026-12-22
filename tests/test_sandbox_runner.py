@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from centaur.config import ResolvedSandboxPolicy
 from centaur.sandbox import buildenv, runner
 from centaur.sandbox.buildenv import PackageIndexes
 from centaur.sandbox.runner import AgentTurn, AgentTurnRunner
@@ -572,6 +573,158 @@ def test_credential_files_are_deleted_when_the_proxy_fails_to_start(
     assert keys
     assert not any(key.exists() for key in keys)
     assert not any((state_dir / "proxy").iterdir())
+
+
+# ---------------------------------------------------------------------------------------
+# Proxy worker threads: TOKIO_WORKER_THREADS is set only while start_proxy runs
+# ---------------------------------------------------------------------------------------
+
+_TOKIO = "TOKIO_WORKER_THREADS"
+
+
+@pytest.fixture
+def plain_proxy_env(monkeypatch: pytest.MonkeyPatch, fake_proxy: Any) -> list[str | None]:
+    """Fake plain-runner start_proxy that records TOKIO_WORKER_THREADS at call time."""
+    seen: list[str | None] = []
+    monkeypatch.setattr(runner, "is_supported", lambda: True)
+
+    def _start(_config: Any) -> Any:
+        seen.append(os.environ.get(_TOKIO))
+        return fake_proxy()
+
+    monkeypatch.setattr(runner, "start_proxy", _start)
+    return seen
+
+
+def _set_previous(monkeypatch: pytest.MonkeyPatch, previous: str | None) -> None:
+    if previous is None:
+        monkeypatch.delenv(_TOKIO, raising=False)
+    else:
+        monkeypatch.setenv(_TOKIO, previous)
+
+
+def _record_env(monkeypatch: pytest.MonkeyPatch, seen: list[str | None]) -> None:
+    """Wrap the current (intercepting) start_proxy to record TOKIO_WORKER_THREADS at call time."""
+    inner = runner.start_proxy
+
+    def _start(config: Any) -> Any:
+        seen.append(os.environ.get(_TOKIO))
+        return inner(config)
+
+    monkeypatch.setattr(runner, "start_proxy", _start)
+
+
+def test_plain_runner_starts_the_proxy_with_the_policy_worker_threads(
+    monkeypatch: pytest.MonkeyPatch, plain_proxy_env: list[str | None]
+) -> None:
+    _set_previous(monkeypatch, None)
+    r = AgentTurnRunner("gw.example", policy=ResolvedSandboxPolicy(proxy_worker_threads=7))
+    r.close()
+    assert plain_proxy_env == ["7"]
+
+
+def test_plain_runner_without_a_policy_uses_the_default_worker_threads(
+    monkeypatch: pytest.MonkeyPatch, plain_proxy_env: list[str | None]
+) -> None:
+    from centaur.config import DEFAULT_PROXY_WORKER_THREADS
+
+    _set_previous(monkeypatch, None)
+    r = AgentTurnRunner("gw.example", policy=None)
+    r.close()
+    assert plain_proxy_env == [str(DEFAULT_PROXY_WORKER_THREADS)]
+
+
+@pytest.mark.parametrize("previous", [None, "32"])
+def test_build_runner_starts_the_proxy_with_the_policy_worker_threads(
+    state_dir: Path,
+    intercepting: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    previous: str | None,
+) -> None:
+    _set_previous(monkeypatch, previous)
+    seen: list[str | None] = []
+    _record_env(monkeypatch, seen)
+    r = AgentTurnRunner(
+        "gw.example",
+        policy=ResolvedSandboxPolicy(proxy_worker_threads=3),
+        credential_routes=_credential_routes(),
+        build_state_dir=state_dir,
+    )
+    try:
+        assert intercepting["config"]["routes"]
+        assert seen == ["3"]
+        assert os.environ.get(_TOKIO) == previous
+    finally:
+        r.close()
+
+
+def test_a_preset_worker_threads_value_is_overridden_then_restored(
+    monkeypatch: pytest.MonkeyPatch, plain_proxy_env: list[str | None]
+) -> None:
+    _set_previous(monkeypatch, "32")
+    r = AgentTurnRunner("gw.example", policy=ResolvedSandboxPolicy(proxy_worker_threads=5))
+    try:
+        assert plain_proxy_env == ["5"]
+        assert os.environ.get(_TOKIO) == "32"
+    finally:
+        r.close()
+
+
+def test_an_unset_worker_threads_variable_is_unset_again_after_start(
+    monkeypatch: pytest.MonkeyPatch, plain_proxy_env: list[str | None]
+) -> None:
+    _set_previous(monkeypatch, None)
+    r = AgentTurnRunner("gw.example", policy=ResolvedSandboxPolicy(proxy_worker_threads=2))
+    try:
+        assert plain_proxy_env == ["2"]
+        assert _TOKIO not in os.environ
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize("previous", [None, "32"])
+def test_worker_threads_are_restored_when_the_plain_proxy_fails_to_start(
+    monkeypatch: pytest.MonkeyPatch, previous: str | None
+) -> None:
+    _set_previous(monkeypatch, previous)
+    seen: list[str | None] = []
+    monkeypatch.setattr(runner, "is_supported", lambda: True)
+
+    def _fail(_config: Any) -> Any:
+        seen.append(os.environ.get(_TOKIO))
+        raise RuntimeError("proxy failed")
+
+    monkeypatch.setattr(runner, "start_proxy", _fail)
+    with pytest.raises(RuntimeError, match="proxy failed"):
+        AgentTurnRunner("gw.example", policy=ResolvedSandboxPolicy(proxy_worker_threads=6))
+    assert seen == ["6"]
+    assert os.environ.get(_TOKIO) == previous
+
+
+@pytest.mark.parametrize("previous", [None, "32"])
+def test_worker_threads_are_restored_when_the_build_proxy_fails_to_start(
+    state_dir: Path,
+    intercepting: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    previous: str | None,
+) -> None:
+    _set_previous(monkeypatch, previous)
+    seen: list[str | None] = []
+
+    def _fail(_config: Any) -> Any:
+        seen.append(os.environ.get(_TOKIO))
+        raise RuntimeError("proxy failed")
+
+    monkeypatch.setattr(runner, "start_proxy", _fail)
+    with pytest.raises(RuntimeError, match="proxy failed"):
+        AgentTurnRunner(
+            "gw.example",
+            policy=ResolvedSandboxPolicy(proxy_worker_threads=6),
+            credential_routes=_credential_routes(),
+            build_state_dir=state_dir,
+        )
+    assert seen == ["6"]
+    assert os.environ.get(_TOKIO) == previous
 
 
 def test_a_missing_route_credential_fails_the_runner_without_naming_the_value(

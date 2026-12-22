@@ -574,6 +574,38 @@ def test_sandbox_rejects_bad_egress_entry(tmp_path: Path) -> None:
         load_settings(override)
 
 
+def test_sandbox_proxy_worker_threads_defaults_to_the_cap_for_every_profile(
+    tmp_path: Path,
+) -> None:
+    override = tmp_path / "c.toml"
+    override.write_text("[llm]\n")
+    sandbox = load_settings(override).sandbox
+    for profile in ("plan", "implement"):
+        assert sandbox.resolve(profile).proxy_worker_threads == 4
+
+
+def test_sandbox_proxy_worker_threads_reaches_every_resolved_profile(tmp_path: Path) -> None:
+    override = tmp_path / "c.toml"
+    override.write_text("[llm]\n[sandbox]\nproxy_worker_threads = 8\n")
+    sandbox = load_settings(override).sandbox
+    for profile in ("plan", "implement"):
+        assert sandbox.resolve(profile).proxy_worker_threads == 8
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "65", '"4"'])
+def test_sandbox_rejects_bad_proxy_worker_threads(tmp_path: Path, value: str) -> None:
+    override = tmp_path / "c.toml"
+    override.write_text(f"[llm]\n[sandbox]\nproxy_worker_threads = {value}\n")
+    with pytest.raises(ConfigError):
+        load_settings(override)
+
+
+def test_resolved_policy_defaults_to_the_proxy_worker_thread_cap() -> None:
+    from centaur.config import DEFAULT_PROXY_WORKER_THREADS, ResolvedSandboxPolicy
+
+    assert ResolvedSandboxPolicy().proxy_worker_threads == DEFAULT_PROXY_WORKER_THREADS
+
+
 def test_resolved_policy_describe_renders_protocol() -> None:
     from centaur.config import ResolvedSandboxPolicy
 

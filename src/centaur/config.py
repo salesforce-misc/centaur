@@ -48,6 +48,8 @@ from pydantic import (
 # The MCP server's name (FastMCP registration + telemetry); a fixed code constant, not config.
 SERVER_NAME = "centaur"
 SCHEMA_VERSION = 1
+# Default tokio worker threads per nono proxy (``[sandbox].proxy_worker_threads``).
+DEFAULT_PROXY_WORKER_THREADS = 4
 
 # The reasoning/thinking effort values an agent may run with. A typo is rejected at config load.
 # The child sends it as pydantic-ai's generic ``thinking`` setting on the native backend
@@ -741,6 +743,8 @@ class SandboxConfig(BaseModel):
     for ``pypi.org`` / ``files.pythonhosted.org`` / ``registry.npmjs.org`` or an internal mirror, or
     ``loopback_ports`` for a host-run service. A missed host fails loudly naming the host + the key
     to add.
+
+    ``proxy_worker_threads`` is shared by every profile and has no per-profile overlay.
     """
 
     model_config = ConfigDict(extra="ignore", frozen=True)
@@ -748,6 +752,12 @@ class SandboxConfig(BaseModel):
     egress_allow: list[str] = Field(default_factory=list)
     allow_all_egress: bool = False
     loopback_ports: list[int] = Field(default_factory=list)
+    # Tokio worker threads per nono proxy, applied as ``TOKIO_WORKER_THREADS`` only while the
+    # proxy starts. Capped because every turn is forked from the process that hosts the proxies,
+    # and a CPU-count pool per proxy breaks that fork on a many-core host.
+    proxy_worker_threads: int = Field(
+        default=DEFAULT_PROXY_WORKER_THREADS, ge=1, le=64, strict=True
+    )
     plan: SandboxProfileConfig = Field(default_factory=SandboxProfileConfig)
     implement: SandboxProfileConfig = Field(default_factory=SandboxProfileConfig)
 
@@ -763,6 +773,7 @@ class SandboxConfig(BaseModel):
         ``allow_all_egress`` is OR'd. Artifact hosts (a package registry/mirror) are NOT built in:
         an operator declares the ones their build needs in ``[sandbox].egress_allow`` (or the
         profile's). Derived hosts (model backend hosts + Phoenix) are added by the runner, not here.
+        The shared ``proxy_worker_threads`` is copied into every profile.
         """
         sub = getattr(self, profile)
         hosts = _dedupe([*self.egress_allow, *sub.egress_allow])
@@ -771,6 +782,7 @@ class SandboxConfig(BaseModel):
             egress_allow=tuple(hosts),
             allow_all_egress=self.allow_all_egress or sub.allow_all_egress,
             loopback_ports=tuple(ports),
+            proxy_worker_threads=self.proxy_worker_threads,
         )
 
 
@@ -780,12 +792,14 @@ class ResolvedSandboxPolicy:
 
     Consumed by ``sandbox/runner.py`` (caps), the agent prompt renderer, and the toollog. Holds
     ONLY the additive layer: the runner unions in the derived hosts (the model backend hosts +
-    Phoenix) that are structurally required and never configurable.
+    Phoenix) that are structurally required and never configurable. ``proxy_worker_threads`` is
+    applied by the runner as ``TOKIO_WORKER_THREADS`` while it starts the nono proxy.
     """
 
     egress_allow: tuple[str, ...] = ()
     allow_all_egress: bool = False
     loopback_ports: tuple[int, ...] = ()
+    proxy_worker_threads: int = DEFAULT_PROXY_WORKER_THREADS
 
     def permits(self, host: str, derived_hosts: tuple[str, ...]) -> bool:
         """Whether a turn under this policy may reach ``host`` (exact or leading-``*.`` match).

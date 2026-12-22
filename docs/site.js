@@ -109,15 +109,15 @@
       title: "Install centaur",
       intro: `Start in your Python project. Install <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>, Git and the <a href="https://cli.github.com/">GitHub CLI</a> first. Sign in with <code>gh auth login</code>.`,
       language: "Terminal",
-      code: 'uv tool install --python 3.12 \\\n  git+https://github.com/salesforce-misc/centaur.git\nexport PATH="$(uv tool dir --bin):$PATH"',
-      note: "This installs centaur from GitHub in its own environment. Your project needs its own Python interpreter."
+      code: "uv tool install centaur-factory --python 3.12\nuv tool update-shell",
+      note: `This installs the <code>centaur-factory</code> package from <a href="https://pypi.org/project/centaur-factory/">PyPI</a> in its own environment. Open a new terminal after <code>update-shell</code>. Your project still needs its own Python interpreter. <code>uv tool upgrade centaur-factory</code> updates it.`
     },
     {
       title: "Configure OpenRouter",
-      intro: `Create an <a href="https://openrouter.ai/settings/keys">OpenRouter key</a>. Run these commands in Bash or Zsh, paste the key at the hidden prompt and press Enter.`,
+      intro: `Create an <a href="https://openrouter.ai/settings/keys">OpenRouter key</a> and save it in 1Password. Install and sign in to the <a href="https://developer.1password.com/docs/cli/">1Password CLI</a> (<code>op</code>).`,
       language: "Terminal",
-      code: 'printf "OpenRouter key> " && read -rs OPENROUTER_API_KEY && \\\n  export OPENROUTER_API_KEY && centaur configure openrouter',
-      note: "Keep this terminal open. centaur prints the config path and leaves existing files untouched. Keep the key out of chat and config files."
+      code: 'centaur configure openrouter \\\n  --api-key-command "op read op://Private/openrouter/credential"',
+      note: "centaur runs that command itself when it needs the key, so the key never sits in the shell, the config file or chat. Point the reference at your own item. centaur prints the config path and leaves an existing file untouched. <code>centaur configure anthropic</code> or <code>centaur configure openai</code> use those APIs natively the same way."
     },
     {
       title: "Allow Python downloads",
@@ -128,10 +128,10 @@
     },
     {
       title: "Connect your harness",
-      intro: "Configure your MCP client to run <code>centaur mcp</code> over stdio. Make <code>OPENROUTER_API_KEY</code> available to the server process.",
+      intro: "Configure your MCP client to run <code>centaur mcp</code> over stdio.",
       language: "Claude Code example",
       code: "claude mcp add centaur -- centaur mcp\nclaude",
-      note: "In this example, launch the client from the same terminal where you set the key so the server inherits it."
+      note: "The server runs the <code>op</code> command, so 1Password may ask you to approve access the first time a tool needs the key."
     },
     {
       title: "Check your setup",

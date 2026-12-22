@@ -46,7 +46,8 @@ import sysconfig
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -405,6 +406,32 @@ def _child_env(
     return list(env.items())
 
 
+_proxy_env_lock = threading.Lock()
+
+
+@contextmanager
+def _proxy_worker_threads(threads: int) -> Iterator[None]:
+    """Set ``TOKIO_WORKER_THREADS`` while a nono proxy starts, then restore the parent's env.
+
+    tokio reads the variable only while ``start_proxy`` builds the proxy's runtime, so the
+    configured value overrides an exported one for that moment only. Afterwards the previous value
+    is restored (or the variable removed if it was unset), also when the start fails, so the
+    parent's own subprocesses (git, gh, ``api_key_command``) and any exported value are untouched.
+    Turn children are unaffected: their env is built explicitly. One lock serialises the env write
+    and the proxy start across runners.
+    """
+    with _proxy_env_lock:
+        previous = os.environ.get("TOKIO_WORKER_THREADS")
+        os.environ["TOKIO_WORKER_THREADS"] = str(threads)
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop("TOKIO_WORKER_THREADS", None)
+            else:
+                os.environ["TOKIO_WORKER_THREADS"] = previous
+
+
 class AgentTurnRunner:
     """Run agent turns as nono-sandboxed subprocesses, sharing one filtering proxy.
 
@@ -441,6 +468,9 @@ class AgentTurnRunner:
     ``implement`` profile), so the planner's proxy is never widened by implement's policy. Children
     stay filesystem-confined to their granted roots and hold only the model key in env
     (git creds stay in the parent) regardless of egress.
+
+    Each proxy's tokio worker pool is capped at ``policy.proxy_worker_threads`` (see
+    :func:`_proxy_worker_threads`), because every turn is forked from this process.
     """
 
     def __init__(
@@ -487,7 +517,8 @@ class AgentTurnRunner:
             {"allow_all_hosts": True} if allow_all else {"allowed_hosts": hosts}
         )
         if build_state_dir is None:
-            self._proxy: ProxyHandle = start_proxy(ProxyConfig(**kwargs))
+            with _proxy_worker_threads(policy.proxy_worker_threads):
+                self._proxy: ProxyHandle = start_proxy(ProxyConfig(**kwargs))
             return
         proxy_root = build_state_dir / "proxy"
         proxy_root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -498,9 +529,10 @@ class AgentTurnRunner:
             routes = _route_configs(private, credential_routes, keys)
             ca_dir = private / "ca"
             ca_dir.mkdir(mode=0o700)
-            self._proxy = start_proxy(
-                ProxyConfig(**kwargs, routes=routes, intercept_ca_dir=str(ca_dir))
-            )
+            with _proxy_worker_threads(policy.proxy_worker_threads):
+                self._proxy = start_proxy(
+                    ProxyConfig(**kwargs, routes=routes, intercept_ca_dir=str(ca_dir))
+                )
         except BaseException:
             shutil.rmtree(private, ignore_errors=True)
             self._private_dir = None
